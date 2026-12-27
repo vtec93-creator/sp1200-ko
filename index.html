@@ -345,6 +345,8 @@
       border-radius: 2px;
       outline: none;
       border: 1px solid #000;
+      pointer-events: none;
+      touch-action: pan-y;
     }
 
     input[type="range"]::-webkit-slider-thumb {
@@ -358,6 +360,20 @@
       cursor: pointer;
       box-shadow: 0 2px 0 #000;
       background-image: linear-gradient(90deg, transparent 46%, #FFF 46%, #FFF 54%, transparent 54%);
+      pointer-events: auto;
+      touch-action: none;
+    }
+
+    input[type="range"]::-moz-range-thumb {
+      width: 24px;
+      height: 24px;
+      background: var(--te-orange);
+      border: 2px solid #1A1A1A;
+      border-radius: 3px;
+      cursor: pointer;
+      box-shadow: 0 2px 0 #000;
+      pointer-events: auto;
+      touch-action: none;
     }
 
     input[type="range"].gain-slider::-webkit-slider-thumb {
@@ -645,7 +661,7 @@
         <canvas id="scope" width="360" height="44"></canvas>
         <div class="lcd-sub">
           <span id="lcdHint">USA AURICULARES PARA MONITOR</span>
-          <span id="lcdRate">LPF: 7.5kHz</span>
+          <span id="lcdRate">LPF: 16.0kHz</span>
         </div>
       </div>
     </div>
@@ -685,9 +701,9 @@
           <span>SP-1200 ANALOG LPF (24dB)</span>
           <button id="btnAnalogLpf" class="fx-toggle-btn on" type="button">ON</button>
         </div>
-        <span id="cutoffVal" class="fader-val filter-val">7.5kHz</span>
+        <span id="cutoffVal" class="fader-val filter-val">16.0kHz</span>
       </div>
-      <input id="cutoffSlider" class="filter-slider" type="range" min="0" max="100" value="68" />
+      <input id="cutoffSlider" class="filter-slider" type="range" min="0" max="100" value="100" />
       <div class="fader-scale">
         <span>350Hz DARK</span>
         <span>CUTOFF</span>
@@ -696,9 +712,9 @@
 
       <div class="fader-header" style="margin-top: 4px;">
         <span>FILTER RESONANCE (Q / FEEDBACK)</span>
-        <span id="resVal" class="fader-val filter-val">28%</span>
+        <span id="resVal" class="fader-val filter-val">66%</span>
       </div>
-      <input id="resSlider" class="filter-slider" type="range" min="0" max="100" value="28" />
+      <input id="resSlider" class="filter-slider" type="range" min="0" max="100" value="66" />
       <div class="fader-scale">
         <span>FLAT</span>
         <span>SINGING PEAK</span>
@@ -713,9 +729,9 @@
           <span>SP-1200 / BITCOOKER</span>
           <button id="btnSp1200" class="fx-toggle-btn on" type="button">ON</button>
         </div>
-        <span id="crunchVal" class="fader-val">15%</span>
+        <span id="crunchVal" class="fader-val">45%</span>
       </div>
-      <input id="crunchSlider" type="range" min="0" max="100" value="15" />
+      <input id="crunchSlider" type="range" min="0" max="100" value="45" />
       <div class="fader-scale">
         <span>CLEAN 12-BIT</span>
         <span>SWEET 15%</span>
@@ -730,10 +746,10 @@
           <span>LOW BODY / KICK</span>
           <button id="btnBass" class="fx-toggle-btn on" type="button">ON</button>
         </div>
-        <input id="bassSlider" class="fx-slider" type="range" min="0" max="100" value="68" />
+        <input id="bassSlider" class="fx-slider" type="range" min="0" max="100" value="46" />
         <div class="fader-scale">
           <span>FLAT</span>
-          <span id="bassVal">68%</span>
+          <span id="bassVal">46%</span>
           <span>+THUMP</span>
         </div>
       </div>
@@ -743,10 +759,10 @@
           <span>STEREOIZER</span>
           <button id="btnStereo" class="fx-toggle-btn on" type="button">ON</button>
         </div>
-        <input id="stereoSlider" class="fx-slider" type="range" min="0" max="100" value="55" />
+        <input id="stereoSlider" class="fx-slider" type="range" min="0" max="100" value="4" />
         <div class="fader-scale">
           <span>MONO</span>
-          <span id="stereoVal">55%</span>
+          <span id="stereoVal">4%</span>
           <span>WIDE</span>
         </div>
       </div>
@@ -759,10 +775,10 @@
           <span>REVERB</span>
           <button id="btnReverb" class="fx-toggle-btn on" type="button">ON</button>
         </div>
-        <input id="reverbSlider" class="fx-slider" type="range" min="0" max="100" value="18" />
+        <input id="reverbSlider" class="fx-slider" type="range" min="0" max="100" value="8" />
         <div class="fader-scale">
           <span>DRY</span>
-          <span id="reverbVal">18%</span>
+          <span id="reverbVal">8%</span>
           <span>SPACE</span>
         </div>
       </div>
@@ -772,10 +788,10 @@
           <span>COMPRESSOR</span>
           <button id="btnComp" class="fx-toggle-btn on" type="button">ON</button>
         </div>
-        <input id="compSlider" class="fx-slider" type="range" min="0" max="100" value="45" />
+        <input id="compSlider" class="fx-slider" type="range" min="0" max="100" value="26" />
         <div class="fader-scale">
           <span>OPEN</span>
-          <span id="compVal">45%</span>
+          <span id="compVal">26%</span>
           <span>GLUE</span>
         </div>
       </div>
@@ -787,9 +803,9 @@
           <span>LIMITER</span>
           <button id="btnLim" class="fx-toggle-btn on" type="button">ON</button>
         </div>
-        <span id="limVal" class="fader-val">55%</span>
+        <span id="limVal" class="fader-val">70%</span>
       </div>
-      <input id="limSlider" class="fx-slider" type="range" min="0" max="100" value="55" />
+      <input id="limSlider" class="fx-slider" type="range" min="0" max="100" value="70" />
       <div class="fader-scale">
         <span>SOFT</span>
         <span>BALANCED</span>
