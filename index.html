@@ -623,6 +623,116 @@
       border-top: 1px solid rgba(0, 0, 0, 0.15);
       padding-top: 7px;
     }
+  
+    /* Presets Panel */
+    .presets-panel {
+      background: var(--chassis-dark);
+      border: 1.5px solid var(--chassis-border);
+      border-radius: 4px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .presets-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      border-bottom: 1px solid rgba(0, 0, 0, 0.16);
+      padding-bottom: 5px;
+    }
+
+    .preset-save-row {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 6px;
+    }
+
+    .preset-name-input {
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 700;
+      color: #181818;
+      background: #FFF;
+      border: 1.5px solid #1A1A1A;
+      border-radius: 3px;
+      padding: 6px 8px;
+      min-width: 0;
+    }
+
+    .preset-btn {
+      appearance: none;
+      font-family: var(--mono);
+      font-size: 9px;
+      font-weight: 800;
+      padding: 6px 9px;
+      border: 1px solid #1A1A1A;
+      border-radius: 3px;
+      cursor: pointer;
+      letter-spacing: 0.04em;
+    }
+
+    .preset-btn.save {
+      background: var(--te-orange);
+      color: #FFF;
+    }
+
+    .preset-btn.load {
+      background: var(--sp-blue);
+      color: #FFF;
+    }
+
+    .preset-btn.del {
+      background: #E2DFD7;
+      color: #1A1A1A;
+    }
+
+    .presets-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 170px;
+      overflow-y: auto;
+    }
+
+    .presets-empty {
+      font-size: 9px;
+      color: var(--text-muted);
+      text-align: center;
+      padding: 8px 4px;
+    }
+
+    .preset-item {
+      background: #F4F2ED;
+      border: 1.5px solid #1A1A1A;
+      border-radius: 3px;
+      padding: 6px 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .preset-title {
+      font-size: 10px;
+      font-weight: 800;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+      min-width: 0;
+    }
+
+    .preset-actions {
+      display: flex;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+
   </style>
 </head>
 <body>
@@ -632,11 +742,11 @@
         <div class="brand-title">
           SP-1200 <span class="badge-te">K.O.</span>
         </div>
-        <div class="brand-sub">PO-33 MASTERING SUITE // 24dB ANALOG LPF + PAD 5</div>
+        <div class="brand-sub">PO-33 K.O. 90's VIBES MASTERING SUITE</div>
       </div>
       <div class="specs-tag">
-        SSM-STYLE LPF<br />
-        RES + LOW BODY
+        SP1200 SOUND<br />
+        EMULATOR
       </div>
     </div>
 
@@ -821,6 +931,21 @@
       <button id="btnPlay" class="btn-play" type="button" disabled>PLAY LAST</button>
     </div>
 
+    <!-- Presets Panel -->
+    <div class="presets-panel">
+      <div class="presets-header">
+        <span>PRESETS DE EFECTOS</span>
+        <span id="presetsCount">0</span>
+      </div>
+      <div class="preset-save-row">
+        <input id="presetNameInput" class="preset-name-input" type="text" placeholder="Nombre del preset (ej. BOOM BAP 93)" />
+        <button id="btnSavePreset" class="preset-btn save" type="button">GUARDAR</button>
+      </div>
+      <div id="presetsList" class="presets-list">
+        <div class="presets-empty">No hay presets guardados aún.</div>
+      </div>
+    </div>
+
     <!-- Saved Beats List -->
     <div class="takes-panel">
       <div class="takes-header">
@@ -833,8 +958,11 @@
     </div>
 
     <div class="footer-note">
-      <b>SP-1200 ANALOG LPF</b> emula el filtro paso bajo de 4 polos (24dB/oct) con saturación de etapa y pico resonante.<br />
-      Compensa automáticamente parte del grave perdido al subir la resonancia para mantener la pegada.
+      <b>RESUMEN EMULACIÓN SP-1200:</b><br />
+      <b>1. Entrada & Saturación:</b> ganancia pensada para señal caliente del PO-33 (Pad 5) con saturación suave tipo etapa analógica.<br />
+      <b>2. Bitcooker / Sample Rate & Bits:</b> reducción de resolución y frecuencia de muestreo con calidez armónica para ese grano clásico.<br />
+      <b>3. Analog LPF 24dB/oct + Resonancia:</b> filtro paso bajo de 4 polos con pico resonante y compensación de graves.<br />
+      <b>4. Low Body, Stereoizer, Reverb, Comp & Limiter:</b> refuerzo de sub y pegada de bombo, apertura estéreo/Haas, espacio, pegada/cola y control final del master.
     </div>
   </div>
 
@@ -2162,5 +2290,180 @@
       currentPeak *= 0.88;
     }
   </script>
+
+  <script>
+    (function () {
+      const STORAGE_KEY = 'sp1200_ko_user_presets_v1';
+      const presetNameInput = document.getElementById('presetNameInput');
+      const btnSavePreset = document.getElementById('btnSavePreset');
+      const presetsListEl = document.getElementById('presetsList');
+      const presetsCountEl = document.getElementById('presetsCount');
+
+      function readStoredPresets() {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          const parsed = raw ? JSON.parse(raw) : [];
+          return Array.isArray(parsed) ? parsed : [];
+        } catch (_) {
+          return [];
+        }
+      }
+
+      function writeStoredPresets(list) {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+        } catch (_) {}
+      }
+
+      let savedPresets = readStoredPresets();
+
+      function captureCurrentEffectState() {
+        return {
+          fxEnabled: Boolean(fxEnabled),
+          gain: parseInt(gainSlider.value, 10),
+          analogLpfEnabled: Boolean(analogLpfEnabled),
+          cutoff: parseInt(cutoffSlider.value, 10),
+          res: parseInt(resSlider.value, 10),
+          sp1200Enabled: Boolean(sp1200Enabled),
+          crunch: parseInt(crunchSlider.value, 10),
+          bassEnabled: Boolean(bassEnabled),
+          bass: parseInt(bassSlider.value, 10),
+          stereoEnabled: Boolean(stereoEnabled),
+          stereo: parseInt(stereoSlider.value, 10),
+          reverbEnabled: Boolean(reverbEnabled),
+          reverb: parseInt(reverbSlider.value, 10),
+          compEnabled: Boolean(compEnabled),
+          comp: parseInt(compSlider.value, 10),
+          limEnabled: Boolean(limEnabled),
+          lim: parseInt(limSlider.value, 10)
+        };
+      }
+
+      function syncToggleButton(btn, isOn) {
+        if (!btn) return;
+        btn.textContent = isOn ? 'ON' : 'OFF';
+        btn.classList.toggle('on', Boolean(isOn));
+      }
+
+      function applyEffectPreset(state) {
+        if (!state) return;
+
+        fxEnabled = state.fxEnabled !== undefined ? Boolean(state.fxEnabled) : true;
+        if (fxEnabled) {
+          fxLabel.textContent = 'MASTER ON';
+          ledFx.className = 'led orange';
+          btnToggleFx.classList.add('active-sp');
+          btnToggleFx.classList.remove('active-bypass');
+        } else {
+          fxLabel.textContent = 'BYPASS';
+          ledFx.className = 'led';
+          btnToggleFx.classList.remove('active-sp');
+          btnToggleFx.classList.add('active-bypass');
+        }
+
+        if (typeof state.gain === 'number') gainSlider.value = String(state.gain);
+
+        analogLpfEnabled = state.analogLpfEnabled !== undefined ? Boolean(state.analogLpfEnabled) : true;
+        syncToggleButton(btnAnalogLpf, analogLpfEnabled);
+        if (typeof state.cutoff === 'number') cutoffSlider.value = String(state.cutoff);
+        if (typeof state.res === 'number') resSlider.value = String(state.res);
+
+        sp1200Enabled = state.sp1200Enabled !== undefined ? Boolean(state.sp1200Enabled) : true;
+        syncToggleButton(btnSp1200, sp1200Enabled);
+        if (typeof state.crunch === 'number') crunchSlider.value = String(state.crunch);
+
+        bassEnabled = state.bassEnabled !== undefined ? Boolean(state.bassEnabled) : true;
+        syncToggleButton(btnBass, bassEnabled);
+        if (typeof state.bass === 'number') bassSlider.value = String(state.bass);
+
+        stereoEnabled = state.stereoEnabled !== undefined ? Boolean(state.stereoEnabled) : true;
+        syncToggleButton(btnStereo, stereoEnabled);
+        if (typeof state.stereo === 'number') stereoSlider.value = String(state.stereo);
+
+        reverbEnabled = state.reverbEnabled !== undefined ? Boolean(state.reverbEnabled) : true;
+        syncToggleButton(btnReverb, reverbEnabled);
+        if (typeof state.reverb === 'number') reverbSlider.value = String(state.reverb);
+
+        compEnabled = state.compEnabled !== undefined ? Boolean(state.compEnabled) : true;
+        syncToggleButton(btnComp, compEnabled);
+        if (typeof state.comp === 'number') compSlider.value = String(state.comp);
+
+        limEnabled = state.limEnabled !== undefined ? Boolean(state.limEnabled) : true;
+        syncToggleButton(btnLim, limEnabled);
+        if (typeof state.lim === 'number') limSlider.value = String(state.lim);
+
+        if (typeof updateInputGain === 'function') updateInputGain();
+        if (typeof updateMasterSettings === 'function') updateMasterSettings();
+        if (typeof lcdStatus !== 'undefined') lcdStatus.textContent = 'PRESET LOADED';
+      }
+
+      function renderPresetsList() {
+        presetsCountEl.textContent = String(savedPresets.length);
+        if (!savedPresets.length) {
+          presetsListEl.innerHTML = '<div class="presets-empty">No hay presets guardados aún.</div>';
+          return;
+        }
+
+        presetsListEl.innerHTML = '';
+        savedPresets.forEach((p) => {
+          const item = document.createElement('div');
+          item.className = 'preset-item';
+
+          const title = document.createElement('span');
+          title.className = 'preset-title';
+          title.textContent = p.name;
+
+          const actions = document.createElement('div');
+          actions.className = 'preset-actions';
+
+          const loadBtn = document.createElement('button');
+          loadBtn.type = 'button';
+          loadBtn.className = 'preset-btn load';
+          loadBtn.textContent = 'CARGAR';
+          loadBtn.addEventListener('click', () => applyEffectPreset(p.state));
+
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'preset-btn del';
+          delBtn.textContent = 'X';
+          delBtn.addEventListener('click', () => {
+            savedPresets = savedPresets.filter((itemObj) => itemObj.id !== p.id);
+            writeStoredPresets(savedPresets);
+            renderPresetsList();
+          });
+
+          actions.appendChild(loadBtn);
+          actions.appendChild(delBtn);
+          item.appendChild(title);
+          item.appendChild(actions);
+          presetsListEl.appendChild(item);
+        });
+      }
+
+      btnSavePreset.addEventListener('click', () => {
+        const rawName = (presetNameInput.value || '').trim();
+        const name = rawName || `PRESET ${savedPresets.length + 1}`;
+        savedPresets.unshift({
+          id: `preset_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          name,
+          state: captureCurrentEffectState()
+        });
+        writeStoredPresets(savedPresets);
+        presetNameInput.value = '';
+        renderPresetsList();
+        if (typeof lcdStatus !== 'undefined') lcdStatus.textContent = 'PRESET SAVED';
+      });
+
+      presetNameInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          btnSavePreset.click();
+        }
+      });
+
+      renderPresetsList();
+    })();
+  </script>
+
 </body>
 </html>
