@@ -1983,6 +1983,7 @@
           };
           takeCounter += 1;
           takes.unshift(newTake);
+          saveTakeToDb(newTake);
 
           btnPlay.disabled = false;
           lcdStatus.textContent = 'SAVED';
@@ -2160,6 +2161,7 @@
         input.placeholder = 'Nombre del beat';
         input.addEventListener('input', (e) => {
           take.name = e.target.value;
+          saveTakeToDb(take);
         });
 
         const dur = document.createElement('span');
@@ -2194,6 +2196,7 @@
           if (!window.confirm(`¿Estás seguro de que quieres eliminar el beat "${beatTitle}"?`)) return;
           if (activePlayingId === take.id) stopPlayback();
           takes = takes.filter((t) => t.id !== take.id);
+          deleteTakeFromDb(take.id);
           if (!takes.length) btnPlay.disabled = true;
           renderTakesList();
         });
@@ -2295,6 +2298,132 @@
 
       currentPeak *= 0.88;
     }
+
+    // --- IndexedDB Persistence for Recorded Beats ---
+    const TAKES_DB_NAME = 'sp1200_ko_takes_db_v1';
+    const TAKES_STORE_NAME = 'beats';
+    let takesDbPromise = null;
+
+    function openTakesDb() {
+      if (takesDbPromise) return takesDbPromise;
+      takesDbPromise = new Promise((resolve, reject) => {
+        if (!window.indexedDB) {
+          resolve(null);
+          return;
+        }
+        const req = indexedDB.open(TAKES_DB_NAME, 1);
+        req.onupgradeneeded = (ev) => {
+          const db = ev.target.result;
+          if (!db.objectStoreNames.contains(TAKES_STORE_NAME)) {
+            db.createObjectStore(TAKES_STORE_NAME, { keyPath: 'id' });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      });
+      return takesDbPromise;
+    }
+
+    async function saveTakeToDb(take) {
+      const db = await openTakesDb();
+      if (!db || !take || !take.buffer) return;
+      const chL = take.buffer.getChannelData(0);
+      const chR = take.buffer.numberOfChannels > 1 ? take.buffer.getChannelData(1) : chL;
+      const record = {
+        id: take.id,
+        name: take.name,
+        duration: take.duration,
+        sampleRate: take.buffer.sampleRate,
+        length: take.buffer.length,
+        left: new Float32Array(chL).buffer,
+        right: new Float32Array(chR).buffer,
+        createdAt: Date.now()
+      };
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(TAKES_STORE_NAME, 'readwrite');
+          const store = tx.objectStore(TAKES_STORE_NAME);
+          store.put(record);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        } catch (_) {
+          resolve(false);
+        }
+      });
+    }
+
+    async function deleteTakeFromDb(id) {
+      const db = await openTakesDb();
+      if (!db || !id) return;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(TAKES_STORE_NAME, 'readwrite');
+          const store = tx.objectStore(TAKES_STORE_NAME);
+          store.delete(id);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        } catch (_) {
+          resolve(false);
+        }
+      });
+    }
+
+    async function loadPersistedTakes() {
+      const db = await openTakesDb();
+      if (!db) return;
+      const records = await new Promise((resolve) => {
+        try {
+          const tx = db.transaction(TAKES_STORE_NAME, 'readonly');
+          const store = tx.objectStore(TAKES_STORE_NAME);
+          const req = store.getAll();
+          req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+          req.onerror = () => resolve([]);
+        } catch (_) {
+          resolve([]);
+        }
+      });
+
+      if (!records.length) return;
+      records.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+      const tempCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const restored = [];
+      let maxNum = 0;
+
+      for (const rec of records) {
+        if (!rec || !rec.length || !rec.sampleRate || !rec.left) continue;
+        const leftArr = new Float32Array(rec.left);
+        const rightArr = rec.right ? new Float32Array(rec.right) : leftArr;
+        const buf = tempCtx.createBuffer(2, rec.length, rec.sampleRate);
+        buf.getChannelData(0).set(leftArr.subarray(0, rec.length));
+        buf.getChannelData(1).set(rightArr.subarray(0, rec.length));
+
+        const match = String(rec.name || '').match(/(\d+)$/);
+        if (match) {
+          const n = parseInt(match[1], 10);
+          if (!Number.isNaN(n) && n > maxNum) maxNum = n;
+        }
+
+        restored.push({
+          id: rec.id,
+          name: rec.name || 'KO_BEAT',
+          duration: rec.duration || buf.duration,
+          buffer: buf
+        });
+      }
+
+      try { tempCtx.close(); } catch (_) {}
+
+      if (restored.length) {
+        takes = restored;
+        takeCounter = Math.max(takeCounter, maxNum + 1);
+        btnPlay.disabled = false;
+        lcdTime.textContent = formatTime(takes[0].duration);
+        renderTakesList();
+      }
+    }
+
+    loadPersistedTakes();
   </script>
 
   <script>
