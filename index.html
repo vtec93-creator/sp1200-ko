@@ -1812,8 +1812,11 @@
       const src = audioCtx.createBufferSource();
       src.buffer = buffer;
       src.loop = true;
-      if (workletNode) src.connect(workletNode);
-      src.connect(shaperNode);
+      if (workletNode) {
+        src.connect(workletNode);
+      } else {
+        src.connect(shaperNode);
+      }
       src.connect(dryGain);
       src.onended = () => {
         if (activePlayingId === id) stopPlayback();
