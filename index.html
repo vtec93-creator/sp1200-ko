@@ -924,6 +924,40 @@
       </div>
     </div>
 
+    <!-- Analog Tape Emulator (End of Chain: Saturation + Wow/Flutter + Tone/Hiss) -->
+    <div class="fader-panel">
+      <div class="fader-header">
+        <div class="fader-title-group">
+          <span>ANALOG TAPE (SAT / WOW / HISS)</span>
+          <button id="btnTape" class="fx-toggle-btn on" type="button">ON</button>
+        </div>
+        <span id="tapeDriveVal" class="fader-val">28%</span>
+      </div>
+      <input id="tapeDriveSlider" class="fx-slider" type="range" min="0" max="100" value="28" />
+      <div class="fader-scale">
+        <span>CLEAN</span>
+        <span>DRIVE / GLUE</span>
+        <span>HOT TAPE</span>
+      </div>
+
+      <div class="master-fx-grid" style="margin-top: 4px;">
+        <div class="fx-mini-card" style="padding: 6px 8px;">
+          <div class="fx-mini-top">
+            <span>WOW / FLUTTER</span>
+            <span id="tapeWowVal" style="color: var(--te-orange);">18%</span>
+          </div>
+          <input id="tapeWowSlider" class="fx-slider" type="range" min="0" max="100" value="18" />
+        </div>
+        <div class="fx-mini-card" style="padding: 6px 8px;">
+          <div class="fx-mini-top">
+            <span>TAPE HISS</span>
+            <span id="tapeHissVal" style="color: var(--te-orange);">10%</span>
+          </div>
+          <input id="tapeHissSlider" class="fx-slider" type="range" min="0" max="100" value="10" />
+        </div>
+      </div>
+    </div>
+
     <div class="transport">
       <button id="btnRec" class="btn-rec" type="button">
         <span id="ledRec" class="led"></span>
@@ -963,7 +997,8 @@
       <b>1. Entrada & Saturación:</b> ganancia pensada para señal caliente del PO-33 (Pad 3) con saturación suave tipo etapa analógica.<br />
       <b>2. Bitcooker / Sample Rate & Bits:</b> reducción de resolución y frecuencia de muestreo con calidez armónica para ese grano clásico.<br />
       <b>3. Analog LPF 24dB/oct + Resonancia:</b> filtro paso bajo de 4 polos con pico resonante y compensación de graves.<br />
-      <b>4. Low Body, Stereoizer, Reverb, Comp & Limiter:</b> refuerzo de sub y pegada de bombo, apertura estéreo/Haas, espacio, pegada/cola y control final del master.
+      <b>4. Low Body, Stereoizer, Reverb, Comp & Limiter:</b> refuerzo de sub y pegada de bombo, apertura estéreo/Haas, espacio, pegada/cola y control final del master.<br />
+      <b>5. Analog Tape:</b> saturación cálida tipo cinta, ligera modulación de tono (Wow/Flutter), roll-off de agudos y hiss analógico sutil al final de la cadena.
     </div>
   </div>
 
@@ -1002,6 +1037,21 @@
     let limNode = null;
     let limWetGain = null;
     let limDryBridge = null;
+
+    // Analog Tape nodes (end of chain)
+    let tapeDriveGain = null;
+    let tapeShaper = null;
+    let tapeHeadBump = null;
+    let tapeRollOff = null;
+    let tapeDelay = null;
+    let tapeWowOsc = null;
+    let tapeWowDepth = null;
+    let tapeFlutterOsc = null;
+    let tapeFlutterDepth = null;
+    let tapeHissSource = null;
+    let tapeHissGain = null;
+    let tapeWetGain = null;
+    let tapeDryBridge = null;
 
     let recNode = null;
     let workletNode = null;
@@ -1231,6 +1281,7 @@
     let reverbEnabled = true;
     let compEnabled = true;
     let limEnabled = true;
+    let tapeEnabled = true;
 
     let recordedLeft = [];
     let recordedRight = [];
@@ -1286,6 +1337,14 @@
     const limSlider = document.getElementById('limSlider');
     const limVal = document.getElementById('limVal');
 
+    const btnTape = document.getElementById('btnTape');
+    const tapeDriveSlider = document.getElementById('tapeDriveSlider');
+    const tapeDriveVal = document.getElementById('tapeDriveVal');
+    const tapeWowSlider = document.getElementById('tapeWowSlider');
+    const tapeWowVal = document.getElementById('tapeWowVal');
+    const tapeHissSlider = document.getElementById('tapeHissSlider');
+    const tapeHissVal = document.getElementById('tapeHissVal');
+
     const btnRec = document.getElementById('btnRec');
     const ledRec = document.getElementById('ledRec');
     const recLabel = document.getElementById('recLabel');
@@ -1335,6 +1394,34 @@
       return curve;
     }
 
+    function makeTapeCurve(drive) {
+      const k = 1.0 + drive * 2.6;
+      const samples = 2048;
+      const curve = new Float32Array(samples);
+      for (let i = 0; i < samples; i++) {
+        const x = (i * 2) / samples - 1;
+        // Subtle asymmetric even-harmonic warmth characteristic of analog tape
+        const asym = x + 0.06 * drive * (x * x);
+        curve[i] = Math.tanh(asym * k) / Math.tanh(k);
+      }
+      return curve;
+    }
+
+    function createTapeHissBuffer(context, seconds = 3) {
+      const len = Math.floor(context.sampleRate * seconds);
+      const buf = context.createBuffer(2, len, context.sampleRate);
+      for (let ch = 0; ch < 2; ch++) {
+        const data = buf.getChannelData(ch);
+        let lp = 0;
+        for (let i = 0; i < len; i++) {
+          const w = Math.random() * 2 - 1;
+          lp = lp * 0.72 + w * 0.28;
+          data[i] = lp;
+        }
+      }
+      return buf;
+    }
+
     function makeWarmCurve(amount) {
       const k = amount * 0.7;
       const samples = 1024;
@@ -1375,12 +1462,18 @@
       const limThreshold = -2.5 - limAmt * 7.5;
       const limDrive = 1 + limAmt * 0.55;
 
+      const tapeActive = tapeEnabled && fxEnabled;
+      const tapeDrive = tapeActive ? parseInt(tapeDriveSlider.value, 10) / 100 : 0;
+      const tapeWow = tapeActive ? parseInt(tapeWowSlider.value, 10) / 100 : 0;
+      const tapeHiss = tapeActive ? parseInt(tapeHissSlider.value, 10) / 100 : 0;
+
       return {
         c, bits, sr,
         cutoff, resonance, lpfActive,
         subDb, punchDb, width, revMix,
         compAmt, compThreshold, compRatio, compMakeup,
-        limAmt, limThreshold, limDrive
+        limAmt, limThreshold, limDrive,
+        tapeActive, tapeDrive, tapeWow, tapeHiss
       };
     }
 
@@ -1407,6 +1500,9 @@
       reverbVal.textContent = `${reverbSlider.value}%`;
       compVal.textContent = `${compSlider.value}%`;
       limVal.textContent = `${limSlider.value}%`;
+      tapeDriveVal.textContent = tapeEnabled ? `${tapeDriveSlider.value}%` : 'OFF';
+      tapeWowVal.textContent = tapeEnabled ? `${tapeWowSlider.value}%` : 'OFF';
+      tapeHissVal.textContent = tapeEnabled ? `${tapeHissSlider.value}%` : 'OFF';
       lcdRate.textContent = analogLpfEnabled ? `LPF: ${formatCutoffLabel(p.cutoff)}` : 'LPF: OFF';
 
       if (!audioCtx) return;
@@ -1485,6 +1581,31 @@
         } else {
           limWetGain.gain.setTargetAtTime(0, now, 0.02);
           limDryBridge.gain.setTargetAtTime(1, now, 0.02);
+        }
+      }
+
+      if (tapeShaper && tapeWetGain && tapeDryBridge) {
+        tapeDriveGain.gain.setTargetAtTime(1 + p.tapeDrive * 0.45, now, 0.02);
+        tapeShaper.curve = makeTapeCurve(p.tapeDrive);
+        tapeHeadBump.gain.setTargetAtTime(p.tapeDrive * 2.8, now, 0.02);
+        // Gentle magnetic tape high-frequency roll-off: ~16.5kHz down to ~9.8kHz
+        const rollFreq = 16500 - p.tapeDrive * 6700;
+        tapeRollOff.frequency.setTargetAtTime(rollFreq, now, 0.02);
+
+        if (tapeWowDepth && tapeFlutterDepth) {
+          tapeWowDepth.gain.setTargetAtTime(p.tapeWow * 0.0022, now, 0.02);
+          tapeFlutterDepth.gain.setTargetAtTime(p.tapeWow * 0.00055, now, 0.02);
+        }
+        if (tapeHissGain) {
+          tapeHissGain.gain.setTargetAtTime(p.tapeHiss * 0.018, now, 0.03);
+        }
+
+        if (p.tapeActive) {
+          tapeWetGain.gain.setTargetAtTime(1, now, 0.02);
+          tapeDryBridge.gain.setTargetAtTime(0, now, 0.02);
+        } else {
+          tapeWetGain.gain.setTargetAtTime(0, now, 0.02);
+          tapeDryBridge.gain.setTargetAtTime(1, now, 0.02);
         }
       }
     }
@@ -1745,8 +1866,70 @@
         limNode.connect(limWetGain);
         postCompBus.connect(limDryBridge);
 
-        limWetGain.connect(wetGain);
-        limDryBridge.connect(wetGain);
+        const postLimBus = audioCtx.createGain();
+        limWetGain.connect(postLimBus);
+        limDryBridge.connect(postLimBus);
+
+        // --- Analog Tape Stage (End of Chain) ---
+        tapeDriveGain = audioCtx.createGain();
+        tapeShaper = audioCtx.createWaveShaper();
+        tapeShaper.curve = makeTapeCurve(0.28);
+
+        tapeHeadBump = audioCtx.createBiquadFilter();
+        tapeHeadBump.type = 'peaking';
+        tapeHeadBump.frequency.value = 78;
+        tapeHeadBump.Q.value = 0.9;
+        tapeHeadBump.gain.value = 0.8;
+
+        tapeRollOff = audioCtx.createBiquadFilter();
+        tapeRollOff.type = 'lowpass';
+        tapeRollOff.frequency.value = 14500;
+        tapeRollOff.Q.value = 0.7;
+
+        tapeDelay = audioCtx.createDelay(0.05);
+        tapeDelay.delayTime.value = 0.008;
+
+        tapeWowOsc = audioCtx.createOscillator();
+        tapeWowOsc.type = 'sine';
+        tapeWowOsc.frequency.value = 0.55;
+        tapeWowDepth = audioCtx.createGain();
+        tapeWowDepth.gain.value = 0.0004;
+        tapeWowOsc.connect(tapeWowDepth);
+        tapeWowDepth.connect(tapeDelay.delayTime);
+        tapeWowOsc.start();
+
+        tapeFlutterOsc = audioCtx.createOscillator();
+        tapeFlutterOsc.type = 'triangle';
+        tapeFlutterOsc.frequency.value = 6.2;
+        tapeFlutterDepth = audioCtx.createGain();
+        tapeFlutterDepth.gain.value = 0.0001;
+        tapeFlutterOsc.connect(tapeFlutterDepth);
+        tapeFlutterDepth.connect(tapeDelay.delayTime);
+        tapeFlutterOsc.start();
+
+        tapeHissSource = audioCtx.createBufferSource();
+        tapeHissSource.buffer = createTapeHissBuffer(audioCtx, 3);
+        tapeHissSource.loop = true;
+        tapeHissGain = audioCtx.createGain();
+        tapeHissGain.gain.value = 0.0018;
+        tapeHissSource.connect(tapeHissGain);
+        tapeHissSource.start();
+
+        tapeWetGain = audioCtx.createGain();
+        tapeDryBridge = audioCtx.createGain();
+
+        postLimBus.connect(tapeDriveGain);
+        tapeDriveGain.connect(tapeShaper);
+        tapeShaper.connect(tapeHeadBump);
+        tapeHeadBump.connect(tapeRollOff);
+        tapeRollOff.connect(tapeDelay);
+        tapeDelay.connect(tapeWetGain);
+        tapeHissGain.connect(tapeWetGain);
+
+        postLimBus.connect(tapeDryBridge);
+
+        tapeWetGain.connect(wetGain);
+        tapeDryBridge.connect(wetGain);
         wetGain.connect(masterGain);
 
         inputSoftSatNode.connect(dryGain);
@@ -1922,6 +2105,13 @@
       updateMasterSettings();
     });
 
+    btnTape.addEventListener('click', () => {
+      tapeEnabled = !tapeEnabled;
+      btnTape.textContent = tapeEnabled ? 'ON' : 'OFF';
+      btnTape.classList.toggle('on', tapeEnabled);
+      updateMasterSettings();
+    });
+
     gainSlider.addEventListener('input', updateInputGain);
     cutoffSlider.addEventListener('input', updateMasterSettings);
     resSlider.addEventListener('input', updateMasterSettings);
@@ -1931,6 +2121,9 @@
     reverbSlider.addEventListener('input', updateMasterSettings);
     compSlider.addEventListener('input', updateMasterSettings);
     limSlider.addEventListener('input', updateMasterSettings);
+    tapeDriveSlider.addEventListener('input', updateMasterSettings);
+    tapeWowSlider.addEventListener('input', updateMasterSettings);
+    tapeHissSlider.addEventListener('input', updateMasterSettings);
 
     btnRec.addEventListener('click', async () => {
       if (!isRecording) {
@@ -2131,7 +2324,51 @@
       comp.connect(compGain);
       compGain.connect(lim);
       lim.connect(limGain);
-      limGain.connect(offlineCtx.destination);
+
+      if (p.tapeActive) {
+        const offTapeDrive = offlineCtx.createGain();
+        offTapeDrive.gain.value = 1 + p.tapeDrive * 0.45;
+        const offTapeShaper = offlineCtx.createWaveShaper();
+        offTapeShaper.curve = makeTapeCurve(p.tapeDrive);
+        const offHeadBump = offlineCtx.createBiquadFilter();
+        offHeadBump.type = 'peaking';
+        offHeadBump.frequency.value = 78;
+        offHeadBump.Q.value = 0.9;
+        offHeadBump.gain.value = p.tapeDrive * 2.8;
+        const offRollOff = offlineCtx.createBiquadFilter();
+        offRollOff.type = 'lowpass';
+        offRollOff.frequency.value = 16500 - p.tapeDrive * 6700;
+        offRollOff.Q.value = 0.7;
+
+        const offDelay = offlineCtx.createDelay(0.05);
+        offDelay.delayTime.value = 0.008;
+        const offWow = offlineCtx.createOscillator();
+        offWow.type = 'sine';
+        offWow.frequency.value = 0.55;
+        const offWowG = offlineCtx.createGain();
+        offWowG.gain.value = p.tapeWow * 0.0022;
+        offWow.connect(offWowG);
+        offWowG.connect(offDelay.delayTime);
+        offWow.start(0);
+
+        const offHiss = offlineCtx.createBufferSource();
+        offHiss.buffer = createTapeHissBuffer(offlineCtx, 3);
+        offHiss.loop = true;
+        const offHissG = offlineCtx.createGain();
+        offHissG.gain.value = p.tapeHiss * 0.018;
+        offHiss.connect(offHissG);
+        offHiss.start(0);
+
+        limGain.connect(offTapeDrive);
+        offTapeDrive.connect(offTapeShaper);
+        offTapeShaper.connect(offHeadBump);
+        offHeadBump.connect(offRollOff);
+        offRollOff.connect(offDelay);
+        offDelay.connect(offlineCtx.destination);
+        offHissG.connect(offlineCtx.destination);
+      } else {
+        limGain.connect(offlineCtx.destination);
+      }
 
       srcNode.start(0);
       const rendered = await offlineCtx.startRendering();
@@ -2595,7 +2832,11 @@
           compEnabled: Boolean(compEnabled),
           comp: parseInt(compSlider.value, 10),
           limEnabled: Boolean(limEnabled),
-          lim: parseInt(limSlider.value, 10)
+          lim: parseInt(limSlider.value, 10),
+          tapeEnabled: Boolean(tapeEnabled),
+          tapeDrive: parseInt(tapeDriveSlider.value, 10),
+          tapeWow: parseInt(tapeWowSlider.value, 10),
+          tapeHiss: parseInt(tapeHissSlider.value, 10)
         };
       }
 
@@ -2651,6 +2892,12 @@
         limEnabled = state.limEnabled !== undefined ? Boolean(state.limEnabled) : true;
         syncToggleButton(btnLim, limEnabled);
         if (typeof state.lim === 'number') limSlider.value = String(state.lim);
+
+        tapeEnabled = state.tapeEnabled !== undefined ? Boolean(state.tapeEnabled) : true;
+        syncToggleButton(btnTape, tapeEnabled);
+        if (typeof state.tapeDrive === 'number') tapeDriveSlider.value = String(state.tapeDrive);
+        if (typeof state.tapeWow === 'number') tapeWowSlider.value = String(state.tapeWow);
+        if (typeof state.tapeHiss === 'number') tapeHissSlider.value = String(state.tapeHiss);
 
         if (typeof updateInputGain === 'function') updateInputGain();
         if (typeof updateMasterSettings === 'function') updateMasterSettings();
