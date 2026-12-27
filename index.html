@@ -790,7 +790,7 @@
     <!-- Input Gain Fader: Soft-knees PO-33 Pad 5 hot signal cleanly without harsh clipping -->
     <div class="fader-panel">
       <div class="fader-header">
-        <span>INPUT GAIN (PO-33 PAD 5 HOT)</span>
+        <span>INPUT GAIN (PO-33 PAD 3 HOT)</span>
         <div class="fader-header-right">
           <span id="ledClip" class="led" title="Clip indicator"></span>
           <span id="gainVal" class="fader-val gain-val">100%</span>
@@ -799,7 +799,7 @@
       <input id="gainSlider" class="gain-slider" type="range" min="0" max="140" value="100" />
       <div class="fader-scale">
         <span>MUTE</span>
-        <span>PAD 5 CLEAN</span>
+        <span>PAD 3 CLEAN</span>
         <span>+DRIVE</span>
       </div>
     </div>
@@ -844,7 +844,7 @@
       <input id="crunchSlider" type="range" min="0" max="100" value="45" />
       <div class="fader-scale">
         <span>CLEAN 12-BIT</span>
-        <span>SWEET 15%</span>
+        <span>SWEET 45%</span>
         <span>WARM DARK</span>
       </div>
     </div>
@@ -959,7 +959,7 @@
 
     <div class="footer-note">
       <b>RESUMEN EMULACIÓN SP-1200:</b><br />
-      <b>1. Entrada & Saturación:</b> ganancia pensada para señal caliente del PO-33 (Pad 5) con saturación suave tipo etapa analógica.<br />
+      <b>1. Entrada & Saturación:</b> ganancia pensada para señal caliente del PO-33 (Pad 3) con saturación suave tipo etapa analógica.<br />
       <b>2. Bitcooker / Sample Rate & Bits:</b> reducción de resolución y frecuencia de muestreo con calidez armónica para ese grano clásico.<br />
       <b>3. Analog LPF 24dB/oct + Resonancia:</b> filtro paso bajo de 4 polos con pico resonante y compensación de graves.<br />
       <b>4. Low Body, Stereoizer, Reverb, Comp & Limiter:</b> refuerzo de sub y pegada de bombo, apertura estéreo/Haas, espacio, pegada/cola y control final del master.
@@ -2186,6 +2186,8 @@
         delBtn.className = 'take-btn del';
         delBtn.textContent = 'X';
         delBtn.addEventListener('click', () => {
+          const beatTitle = (take.name || 'este beat').trim();
+          if (!window.confirm(`¿Estás seguro de que quieres eliminar el beat "${beatTitle}"?`)) return;
           if (activePlayingId === take.id) stopPlayback();
           takes = takes.filter((t) => t.id !== take.id);
           if (!takes.length) btnPlay.disabled = true;
@@ -2427,6 +2429,8 @@
           delBtn.className = 'preset-btn del';
           delBtn.textContent = 'X';
           delBtn.addEventListener('click', () => {
+            const presetTitle = (p.name || 'este preset').trim();
+            if (!window.confirm(`¿Estás seguro de que quieres eliminar el preset "${presetTitle}"?`)) return;
             savedPresets = savedPresets.filter((itemObj) => itemObj.id !== p.id);
             writeStoredPresets(savedPresets);
             renderPresetsList();
