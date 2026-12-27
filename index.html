@@ -1983,10 +1983,17 @@
           };
           takeCounter += 1;
           takes.unshift(newTake);
-          saveTakeToDb(newTake);
 
           btnPlay.disabled = false;
-          lcdStatus.textContent = 'SAVED';
+          lcdTime.textContent = formatTime(buf.duration);
+          renderTakesList();
+          saveTakeToDb(newTake).then((persisted) => {
+            if (persisted) {
+              lcdStatus.textContent = 'SAVED DISK';
+            } else {
+              lcdStatus.textContent = 'RAM ONLY (NO DB)';
+            }
+          });
           lcdTime.textContent = formatTime(buf.duration);
           renderTakesList();
         } else {
@@ -2299,36 +2306,141 @@
       currentPeak *= 0.88;
     }
 
-    // --- IndexedDB Persistence for Recorded Beats ---
-    const TAKES_DB_NAME = 'sp1200_ko_takes_db_v1';
+    // --- IndexedDB + LocalStorage Fallback Persistence for Recorded Beats ---
+    const TAKES_DB_NAME = 'sp1200_ko_takes_db_v2';
     const TAKES_STORE_NAME = 'beats';
+    const TAKES_LS_FALLBACK_KEY = 'sp1200_ko_beats_ls_fallback_v1';
     let takesDbPromise = null;
 
     function openTakesDb() {
       if (takesDbPromise) return takesDbPromise;
-      takesDbPromise = new Promise((resolve, reject) => {
-        if (!window.indexedDB) {
-          resolve(null);
-          return;
-        }
-        const req = indexedDB.open(TAKES_DB_NAME, 1);
-        req.onupgradeneeded = (ev) => {
-          const db = ev.target.result;
-          if (!db.objectStoreNames.contains(TAKES_STORE_NAME)) {
-            db.createObjectStore(TAKES_STORE_NAME, { keyPath: 'id' });
+      takesDbPromise = new Promise((resolve) => {
+        try {
+          if (!window.indexedDB) {
+            resolve(null);
+            return;
           }
-        };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => resolve(null);
+          const req = indexedDB.open(TAKES_DB_NAME, 1);
+          req.onupgradeneeded = (ev) => {
+            const db = ev.target.result;
+            if (!db.objectStoreNames.contains(TAKES_STORE_NAME)) {
+              db.createObjectStore(TAKES_STORE_NAME, { keyPath: 'id' });
+            }
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => resolve(null);
+          req.onblocked = () => resolve(null);
+        } catch (_) {
+          resolve(null);
+        }
       });
       return takesDbPromise;
     }
 
+    function float32ToInt16Array(f32) {
+      const i16 = new Int16Array(f32.length);
+      for (let i = 0; i < f32.length; i++) {
+        const s = Math.max(-1, Math.min(1, f32[i]));
+        i16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+      }
+      return i16;
+    }
+
+    function int16ToFloat32Array(i16) {
+      const f32 = new Float32Array(i16.length);
+      for (let i = 0; i < i16.length; i++) {
+        const v = i16[i];
+        f32[i] = v < 0 ? v / 0x8000 : v / 0x7FFF;
+      }
+      return f32;
+    }
+
+    function arrayBufferToBase64(buf) {
+      const bytes = new Uint8Array(buf);
+      let bin = '';
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+      }
+      return btoa(bin);
+    }
+
+    function base64ToArrayBuffer(b64) {
+      const bin = atob(b64);
+      const len = bin.length;
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      return bytes.buffer;
+    }
+
+    function saveTakeToLsFallback(take, chL, chR) {
+      try {
+        // Only store in localStorage if compact (~<= 1.2 MB raw PCM) so quota is safe
+        if (chL.length > 300000) return false;
+        const i16L = float32ToInt16Array(chL);
+        const i16R = float32ToInt16Array(chR);
+        const raw = localStorage.getItem(TAKES_LS_FALLBACK_KEY);
+        const list = raw ? JSON.parse(raw) : [];
+        const arr = Array.isArray(list) ? list.filter((x) => x && x.id !== take.id) : [];
+        arr.unshift({
+          id: take.id,
+          name: take.name,
+          duration: take.duration,
+          sampleRate: take.buffer.sampleRate,
+          length: take.buffer.length,
+          left16: arrayBufferToBase64(i16L.buffer),
+          right16: arrayBufferToBase64(i16R.buffer),
+          createdAt: Date.now()
+        });
+        localStorage.setItem(TAKES_LS_FALLBACK_KEY, JSON.stringify(arr.slice(0, 10)));
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function deleteTakeFromLsFallback(id) {
+      try {
+        const raw = localStorage.getItem(TAKES_LS_FALLBACK_KEY);
+        if (!raw) return;
+        const list = JSON.parse(raw);
+        if (!Array.isArray(list)) return;
+        localStorage.setItem(TAKES_LS_FALLBACK_KEY, JSON.stringify(list.filter((x) => x.id !== id)));
+      } catch (_) {}
+    }
+
+    function loadTakesFromLsFallback() {
+      try {
+        const raw = localStorage.getItem(TAKES_LS_FALLBACK_KEY);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        return parsed.map((rec) => ({
+          id: rec.id,
+          name: rec.name,
+          duration: rec.duration,
+          sampleRate: rec.sampleRate,
+          length: rec.length,
+          left: int16ToFloat32Array(new Int16Array(base64ToArrayBuffer(rec.left16))).buffer,
+          right: int16ToFloat32Array(new Int16Array(base64ToArrayBuffer(rec.right16))).buffer,
+          createdAt: rec.createdAt || 0
+        }));
+      } catch (_) {
+        return [];
+      }
+    }
+
     async function saveTakeToDb(take) {
-      const db = await openTakesDb();
-      if (!db || !take || !take.buffer) return;
+      if (!take || !take.buffer) return false;
       const chL = take.buffer.getChannelData(0);
       const chR = take.buffer.numberOfChannels > 1 ? take.buffer.getChannelData(1) : chL;
+      const lsSaved = saveTakeToLsFallback(take, chL, chR);
+
+      const db = await openTakesDb();
+      if (!db) return lsSaved;
+
       const record = {
         id: take.id,
         name: take.name,
@@ -2339,22 +2451,28 @@
         right: new Float32Array(chR).buffer,
         createdAt: Date.now()
       };
-      return new Promise((resolve) => {
+
+      const idbOk = await new Promise((resolve) => {
         try {
           const tx = db.transaction(TAKES_STORE_NAME, 'readwrite');
           const store = tx.objectStore(TAKES_STORE_NAME);
           store.put(record);
           tx.oncomplete = () => resolve(true);
           tx.onerror = () => resolve(false);
+          tx.onabort = () => resolve(false);
         } catch (_) {
           resolve(false);
         }
       });
+
+      return idbOk || lsSaved;
     }
 
     async function deleteTakeFromDb(id) {
+      if (!id) return;
+      deleteTakeFromLsFallback(id);
       const db = await openTakesDb();
-      if (!db || !id) return;
+      if (!db) return;
       return new Promise((resolve) => {
         try {
           const tx = db.transaction(TAKES_STORE_NAME, 'readwrite');
@@ -2369,19 +2487,25 @@
     }
 
     async function loadPersistedTakes() {
+      let records = [];
       const db = await openTakesDb();
-      if (!db) return;
-      const records = await new Promise((resolve) => {
-        try {
-          const tx = db.transaction(TAKES_STORE_NAME, 'readonly');
-          const store = tx.objectStore(TAKES_STORE_NAME);
-          const req = store.getAll();
-          req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
-          req.onerror = () => resolve([]);
-        } catch (_) {
-          resolve([]);
-        }
-      });
+      if (db) {
+        records = await new Promise((resolve) => {
+          try {
+            const tx = db.transaction(TAKES_STORE_NAME, 'readonly');
+            const store = tx.objectStore(TAKES_STORE_NAME);
+            const req = store.getAll();
+            req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+            req.onerror = () => resolve([]);
+          } catch (_) {
+            resolve([]);
+          }
+        });
+      }
+
+      if (!records.length) {
+        records = loadTakesFromLsFallback();
+      }
 
       if (!records.length) return;
       records.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
@@ -2419,6 +2543,7 @@
         takeCounter = Math.max(takeCounter, maxNum + 1);
         btnPlay.disabled = false;
         lcdTime.textContent = formatTime(takes[0].duration);
+        lcdStatus.textContent = `LOADED (${takes.length})`;
         renderTakesList();
       }
     }
