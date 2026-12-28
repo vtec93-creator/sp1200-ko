@@ -1812,77 +1812,90 @@
         await audioCtx.resume();
       }
       if (!masterGain) {
-        inputGainNode = audioCtx.createGain();
-        inputSoftSatNode = audioCtx.createWaveShaper();
-        inputSoftSatNode.oversample = 'none';
-        inputSoftSatNode.curve = makePad5SoftSatCurve(1.35);
+        try {
+          inputGainNode = audioCtx.createGain();
+          inputSoftSatNode = audioCtx.createWaveShaper();
+          inputSoftSatNode.oversample = 'none';
+          inputSoftSatNode.curve = makePad5SoftSatCurve(1.35);
 
-        wetGain = audioCtx.createGain();
-        dryGain = audioCtx.createGain();
-        masterGain = audioCtx.createGain();
+          // Connect input gain stage into soft saturation stage
+          inputGainNode.connect(inputSoftSatNode);
 
-        // Recorder tap on inputSoftSatNode
-        recNode = audioCtx.createScriptProcessor(2048, 2, 2);
-        const silentGain = audioCtx.createGain();
-        silentGain.gain.value = 0;
+          wetGain = audioCtx.createGain();
+          dryGain = audioCtx.createGain();
+          masterGain = audioCtx.createGain();
 
-        recNode.onaudioprocess = (e) => {
-          if (!isRecording) return;
-          const inL = e.inputBuffer.getChannelData(0);
-          const inR = e.inputBuffer.numberOfChannels > 1 ? e.inputBuffer.getChannelData(1) : inL;
-          recordedLeft.push(new Float32Array(inL));
-          recordedRight.push(new Float32Array(inR));
-          recordedLength += inL.length;
-        };
+          // Recorder tap on inputSoftSatNode
+          recNode = audioCtx.createScriptProcessor(2048, 2, 2);
+          const silentGain = audioCtx.createGain();
+          silentGain.gain.value = 0;
 
-        inputSoftSatNode.connect(recNode);
-        recNode.connect(silentGain);
-        silentGain.connect(audioCtx.destination);
+          recNode.onaudioprocess = (e) => {
+            if (!isRecording) return;
+            const inL = e.inputBuffer.getChannelData(0);
+            const inR = e.inputBuffer.numberOfChannels > 1 ? e.inputBuffer.getChannelData(1) : inL;
+            recordedLeft.push(new Float32Array(inL));
+            recordedRight.push(new Float32Array(inR));
+            recordedLength += inL.length;
+          };
 
-        const { spOk, lpfOk, msOk } = await loadAudioWorklets();
+          inputSoftSatNode.connect(recNode);
+          recNode.connect(silentGain);
+          silentGain.connect(audioCtx.destination);
 
-        const chain = wireLinearMasterChain(audioCtx, inputSoftSatNode, {
-          spOk,
-          lpfOk,
-          msOk,
-          onPeak: (ev) => {
-            if (ev.data && ev.data.type === 'peak') {
-              currentPeak = Math.max(currentPeak, ev.data.peak);
-              if (ev.data.peak >= 0.96) {
-                clipHoldUntil = performance.now() + 1200;
+          const { spOk, lpfOk, msOk } = await loadAudioWorklets();
+
+          const chain = wireLinearMasterChain(audioCtx, inputSoftSatNode, {
+            spOk,
+            lpfOk,
+            msOk,
+            onPeak: (ev) => {
+              if (ev.data && ev.data.type === 'peak') {
+                currentPeak = Math.max(currentPeak, ev.data.peak);
+                if (ev.data.peak >= 0.96) {
+                  clipHoldUntil = performance.now() + 1200;
+                }
               }
             }
-          }
-        });
+          });
 
-        workletNode = chain.wNode;
-        airBrightShelf = chain.brightShelf;
-        analogLpfNode = chain.lpfNode;
-        subShelfNode = chain.subShelf;
-        kickPunchNode = chain.kickPunch;
-        stereoAllpassL = chain.apL;
-        stereoAllpassR = chain.apR;
-        msWorkletNode = chain.msNode;
-        reverbWetGain = chain.revWet;
-        compNode = chain.compressor;
-        tapeHeadBumpNode = chain.headBump;
-        tapeShaperNode = chain.tapeShaper;
-        tapeDcBlocker = chain.dcBlocker;
-        tapeHighRollOff = chain.highRollOff;
-        limNode = chain.limiter;
+          workletNode = chain.wNode;
+          airBrightShelf = chain.brightShelf;
+          analogLpfNode = chain.lpfNode;
+          subShelfNode = chain.subShelf;
+          kickPunchNode = chain.kickPunch;
+          stereoAllpassL = chain.apL;
+          stereoAllpassR = chain.apR;
+          msWorkletNode = chain.msNode;
+          reverbWetGain = chain.revWet;
+          compNode = chain.compressor;
+          tapeHeadBumpNode = chain.headBump;
+          tapeShaperNode = chain.tapeShaper;
+          tapeDcBlocker = chain.dcBlocker;
+          tapeHighRollOff = chain.highRollOff;
+          limNode = chain.limiter;
 
-        // Single clean master wet + dry bypass paths into masterGain -> destination
-        chain.outputNode.connect(wetGain);
-        wetGain.connect(masterGain);
+          // Single clean master wet + dry bypass paths into masterGain -> destination
+          chain.outputNode.connect(wetGain);
+          wetGain.connect(masterGain);
 
-        inputSoftSatNode.connect(dryGain);
-        dryGain.connect(masterGain);
+          inputSoftSatNode.connect(dryGain);
+          dryGain.connect(masterGain);
 
-        masterGain.connect(audioCtx.destination);
+          masterGain.connect(audioCtx.destination);
 
-        updateInputGain();
-        updateMasterSettings();
-        drawScope();
+          updateInputGain();
+          updateMasterSettings();
+          drawScope();
+        } catch (err) {
+          masterGain = null;
+          wetGain = null;
+          dryGain = null;
+          inputGainNode = null;
+          inputSoftSatNode = null;
+          console.error('[ensureAudioGraph] Error building audio graph:', err);
+          throw err;
+        }
       }
     }
 
@@ -1945,8 +1958,12 @@
         src.connect(workletNode);
       } else if (airBrightShelf) {
         src.connect(airBrightShelf);
+      } else if (wetGain) {
+        src.connect(wetGain);
       }
-      src.connect(dryGain);
+      if (dryGain) {
+        src.connect(dryGain);
+      }
       src.onended = () => {
         if (activePlayingId === id) stopPlayback();
       };
@@ -1962,6 +1979,7 @@
       try {
         await ensureMicInput();
       } catch (err) {
+        console.error('[btnMonitor] MIC ERR:', err);
         lcdStatus.textContent = 'MIC ERR';
         return;
       }
@@ -2073,6 +2091,7 @@
         try {
           await ensureMicInput();
         } catch (err) {
+          console.error('[btnRec] MIC ERR:', err);
           lcdStatus.textContent = 'MIC ERR';
           return;
         }
