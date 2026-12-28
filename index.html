@@ -805,6 +805,23 @@
       </div>
     </div>
 
+    <!-- SP-1200 Crunch Fader with dedicated ON/OFF button -->
+    <div class="fader-panel">
+      <div class="fader-header">
+        <div class="fader-title-group">
+          <span>SP-1200 / BITCOOKER</span>
+          <button id="btnSp1200" class="fx-toggle-btn on" type="button">ON</button>
+        </div>
+        <span id="crunchVal" class="fader-val">45%</span>
+      </div>
+      <input id="crunchSlider" type="range" min="0" max="100" value="45" />
+      <div class="fader-scale">
+        <span>CLEAN 12-BIT</span>
+        <span>SWEET 45%</span>
+        <span>WARM DARK</span>
+      </div>
+    </div>
+
     <!-- SP-1200 Analog 24dB/oct Low-Pass Filter with Resonance -->
     <div class="fader-panel">
       <div class="fader-header">
@@ -830,23 +847,6 @@
         <span>FLAT</span>
         <span>SINGING PEAK</span>
         <span>SCREAMING</span>
-      </div>
-    </div>
-
-    <!-- SP-1200 Crunch Fader with dedicated ON/OFF button -->
-    <div class="fader-panel">
-      <div class="fader-header">
-        <div class="fader-title-group">
-          <span>SP-1200 / BITCOOKER</span>
-          <button id="btnSp1200" class="fx-toggle-btn on" type="button">ON</button>
-        </div>
-        <span id="crunchVal" class="fader-val">45%</span>
-      </div>
-      <input id="crunchSlider" type="range" min="0" max="100" value="45" />
-      <div class="fader-scale">
-        <span>CLEAN 12-BIT</span>
-        <span>SWEET 45%</span>
-        <span>WARM DARK</span>
       </div>
     </div>
 
@@ -1610,7 +1610,7 @@
 
     async function ensureAudioGraph() {
       if (!audioCtx) {
-        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
       }
       if (audioCtx.state === 'suspended') {
         await audioCtx.resume();
