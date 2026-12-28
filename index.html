@@ -999,10 +999,12 @@
     let subShelfNode = null;
     let kickPunchNode = null;
 
-    // Stereoizer stage nodes (Phase widener allpass L/R + M/S width)
+    // Stereoizer stage nodes (Dry/Wet parallel bus: 0% mono pure -> max 35% gentle widener)
     let stereoAllpassL = null;
     let stereoAllpassR = null;
     let msWorkletNode = null;
+    let stereoDryGain = null;
+    let stereoWetGain = null;
     let stereoOutGain = null;
 
     // Reverb stage nodes (dry/wet clean bus)
@@ -1234,19 +1236,20 @@
             return true;
           }
 
-          const alpha = Math.min(0.5, (2 * Math.PI * 160) / sampleRate);
+          // Keep kick & snare center solid by high-passing Side channel above ~280 Hz
+          const alpha = Math.min(0.5, (2 * Math.PI * 280) / sampleRate);
 
           for (let i = 0; i < inL.length; i++) {
             const l = inL[i];
             const r = inR[i];
 
-            // For mono input (l == r), side is 0 and emerges from complementary L/R allpass phase shift
             const mid = 0.5 * (l + r);
             const side = 0.5 * (l - r);
 
             this.sideLp += alpha * (side - this.sideLp);
             const sideHi = side - this.sideLp;
-            const boostedSide = sideHi * (1 + width * 1.6);
+            // Gentle linear side boost scaled for the wet branch
+            const boostedSide = sideHi * (0.65 + width * 1.15);
 
             if (outL) outL[i] = mid + boostedSide;
             if (outR) outR[i] = mid - boostedSide;
@@ -1487,23 +1490,36 @@
     }
 
     function applyStereoizerParams(context, p, now) {
-      if (!stereoAllpassL || !stereoAllpassR || !msWorkletNode) return;
+      if (!stereoAllpassL || !stereoAllpassR || !stereoDryGain || !stereoWetGain) return;
       if (!p.stereoActive || p.width <= 0.0001) {
+        // 0%: pure dry mono, 0% wet
+        stereoDryGain.gain.setTargetAtTime(1.0, now, 0.02);
+        stereoWetGain.gain.setTargetAtTime(0.0, now, 0.02);
         stereoAllpassL.frequency.setTargetAtTime(1000, now, 0.02);
         stereoAllpassL.Q.setTargetAtTime(0.0001, now, 0.02);
         stereoAllpassR.frequency.setTargetAtTime(1000, now, 0.02);
         stereoAllpassR.Q.setTargetAtTime(0.0001, now, 0.02);
-        msWorkletNode.parameters.get('width').setTargetAtTime(0, now, 0.02);
+        if (msWorkletNode) {
+          msWorkletNode.parameters.get('width').setTargetAtTime(0, now, 0.02);
+        }
       } else {
-        // Complementary phase widener frequencies for natural stereo spread on mono/stereo sources
-        const freqL = 520 + p.width * 780;
-        const freqR = 1350 + p.width * 1850;
-        const qVal = 0.55 + p.width * 0.65;
+        // Linear Dry/Wet mix: 0% -> 0.00 wet, 100% -> max 0.35 wet (35%)
+        const wetMix = p.width * 0.35;
+        const dryMix = 1.0 - wetMix;
+        stereoDryGain.gain.setTargetAtTime(dryMix, now, 0.02);
+        stereoWetGain.gain.setTargetAtTime(wetMix, now, 0.02);
+
+        // Gentle complementary allpass frequencies & low Q so 1%-25% stays solid without exaggerated phase shift
+        const freqL = 620 + p.width * 580;
+        const freqR = 1480 + p.width * 1320;
+        const qVal = 0.25 + p.width * 0.45;
         stereoAllpassL.frequency.setTargetAtTime(freqL, now, 0.02);
         stereoAllpassL.Q.setTargetAtTime(qVal, now, 0.02);
         stereoAllpassR.frequency.setTargetAtTime(freqR, now, 0.02);
         stereoAllpassR.Q.setTargetAtTime(qVal, now, 0.02);
-        msWorkletNode.parameters.get('width').setTargetAtTime(p.width, now, 0.02);
+        if (msWorkletNode) {
+          msWorkletNode.parameters.get('width').setTargetAtTime(p.width, now, 0.02);
+        }
       }
     }
 
@@ -1624,9 +1640,20 @@
       apR.frequency.value = 1000;
       apR.Q.value = 0.0001;
 
+      // Parallel Dry/Wet bus: Dry keeps center (kick/snare) 100% solid at low settings
+      const dryGainNode = context.createGain();
+      dryGainNode.gain.value = 1.0;
+
+      const wetGainNode = context.createGain();
+      wetGainNode.gain.value = 0.0;
+
       const outGain = context.createGain();
 
-      // Split stereo/mono -> independent L/R allpass phase filters -> merge -> M/S width processor
+      // Dry path (untouched center)
+      inputNode.connect(dryGainNode);
+      dryGainNode.connect(outGain);
+
+      // Wet path: Split -> gentle L/R allpass phase filters -> merge -> M/S width processor
       inputNode.connect(splitter);
       splitter.connect(apL, 0);
       splitter.connect(apR, 1);
@@ -1640,11 +1667,13 @@
           outputChannelCount: [2]
         });
         merger.connect(msNode);
-        msNode.connect(outGain);
-        return { stereoOut: outGain, apL, apR, msNode };
+        msNode.connect(wetGainNode);
+        wetGainNode.connect(outGain);
+        return { stereoOut: outGain, apL, apR, msNode, dryGainNode, wetGainNode };
       } else {
-        merger.connect(outGain);
-        return { stereoOut: outGain, apL, apR, msNode: null };
+        merger.connect(wetGainNode);
+        wetGainNode.connect(outGain);
+        return { stereoOut: outGain, apL, apR, msNode: null, dryGainNode, wetGainNode };
       }
     }
 
@@ -1716,7 +1745,7 @@
       subShelf.connect(kickPunch);
       cursor = kickPunch;
 
-      // 6. stereoizerStage (allpass L/R + M/S)
+      // 6. stereoizerStage (Dry/Wet parallel allpass L/R + M/S)
       const stereoStage = buildStereoizerStage(context, cursor, msOk);
       cursor = stereoStage.stereoOut;
 
@@ -1794,6 +1823,8 @@
         apL: stereoStage.apL,
         apR: stereoStage.apR,
         msNode: stereoStage.msNode,
+        stereoDry: stereoStage.dryGainNode,
+        stereoWet: stereoStage.wetGainNode,
         revWet,
         compressor,
         headBump,
@@ -1867,6 +1898,8 @@
           stereoAllpassL = chain.apL;
           stereoAllpassR = chain.apR;
           msWorkletNode = chain.msNode;
+          stereoDryGain = chain.stereoDry;
+          stereoWetGain = chain.stereoWet;
           reverbWetGain = chain.revWet;
           compNode = chain.compressor;
           tapeHeadBumpNode = chain.headBump;
@@ -2244,36 +2277,49 @@
       return out;
     }
 
-    function applyMidSideWidthToBuffer(buffer, width, enabled) {
-      const length = buffer.length;
-      const sampleRate = buffer.sampleRate;
+    function applyMidSideWidthToBuffer(dryBuffer, wetBuffer, width, enabled) {
+      const length = dryBuffer.length;
+      const sampleRate = dryBuffer.sampleRate;
       const out = new AudioBuffer({ numberOfChannels: 2, length, sampleRate });
-      const chL = buffer.getChannelData(0);
-      const chR = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : chL;
+
+      const dL = dryBuffer.getChannelData(0);
+      const dR = dryBuffer.numberOfChannels > 1 ? dryBuffer.getChannelData(1) : dL;
+      const wL = wetBuffer.getChannelData(0);
+      const wR = wetBuffer.numberOfChannels > 1 ? wetBuffer.getChannelData(1) : wL;
       const outL = out.getChannelData(0);
       const outR = out.getChannelData(1);
 
       if (!enabled || width <= 0.0001) {
+        // 0%: pure mono
         for (let i = 0; i < length; i++) {
-          const mono = 0.5 * (chL[i] + chR[i]);
+          const mono = 0.5 * (dL[i] + dR[i]);
           outL[i] = mono;
           outR[i] = mono;
         }
         return out;
       }
 
-      const alpha = Math.min(0.5, (2 * Math.PI * 160) / sampleRate);
+      // Linear Dry/Wet mix from 0% (mono pure) up to max 35% wet at 100% slider
+      const wetMix = width * 0.35;
+      const dryMix = 1.0 - wetMix;
+      // Keep kick & snare center solid by high-passing Side channel above ~280 Hz
+      const alpha = Math.min(0.5, (2 * Math.PI * 280) / sampleRate);
       let sideLp = 0;
+
       for (let i = 0; i < length; i++) {
-        const l = chL[i];
-        const r = chR[i];
+        const l = wL[i];
+        const r = wR[i];
         const mid = 0.5 * (l + r);
         const side = 0.5 * (l - r);
         sideLp += alpha * (side - sideLp);
         const sideHi = side - sideLp;
-        const boostedSide = sideHi * (1 + width * 1.6);
-        outL[i] = mid + boostedSide;
-        outR[i] = mid - boostedSide;
+        const boostedSide = sideHi * (0.65 + width * 1.15);
+
+        const procL = mid + boostedSide;
+        const procR = mid - boostedSide;
+
+        outL[i] = dL[i] * dryMix + procL * wetMix;
+        outR[i] = dR[i] * dryMix + procR * wetMix;
       }
       return out;
     }
@@ -2304,42 +2350,47 @@
       // Stage 3: Analog LPF
       const lpfBuffer = applyAnalogLpfToBuffer(airBuffer, p.cutoff, p.resonance, p.lpfActive);
 
-      // Stage 4 & 5: subShelf -> kickPunch -> stereoizerStage (allpass L/R + M/S)
-      const preStereoCtx = new OfflineAudioContext(2, length, sampleRate);
-      const preStereoSrc = preStereoCtx.createBufferSource();
-      preStereoSrc.buffer = lpfBuffer;
+      // Stage 4: subShelf -> kickPunch (Dry reference before Stereoizer)
+      const dryPreStereoCtx = new OfflineAudioContext(2, length, sampleRate);
+      const dryPreStereoSrc = dryPreStereoCtx.createBufferSource();
+      dryPreStereoSrc.buffer = lpfBuffer;
 
-      const subShelf = preStereoCtx.createBiquadFilter();
+      const subShelf = dryPreStereoCtx.createBiquadFilter();
       subShelf.type = 'lowshelf';
       subShelf.frequency.value = 72;
       subShelf.gain.value = p.subDb;
 
-      const kickPunch = preStereoCtx.createBiquadFilter();
+      const kickPunch = dryPreStereoCtx.createBiquadFilter();
       kickPunch.type = 'peaking';
       kickPunch.frequency.value = 125;
       kickPunch.Q.value = 1.25;
       kickPunch.gain.value = p.punchDb;
 
-      preStereoSrc.connect(subShelf);
+      dryPreStereoSrc.connect(subShelf);
       subShelf.connect(kickPunch);
+      kickPunch.connect(dryPreStereoCtx.destination);
+      dryPreStereoSrc.start(0);
+      const preStereoDryBuffer = await dryPreStereoCtx.startRendering();
 
-      const stereoStageOff = buildStereoizerStage(preStereoCtx, kickPunch, false);
+      // Stage 5: Wet allpass L/R branch for Stereoizer
+      let allpassWetBuffer = preStereoDryBuffer;
       if (p.stereoActive && p.width > 0.0001) {
-        stereoStageOff.apL.frequency.value = 520 + p.width * 780;
-        stereoStageOff.apL.Q.value = 0.55 + p.width * 0.65;
-        stereoStageOff.apR.frequency.value = 1350 + p.width * 1850;
-        stereoStageOff.apR.Q.value = 0.55 + p.width * 0.65;
-      } else {
-        stereoStageOff.apL.frequency.value = 1000;
-        stereoStageOff.apL.Q.value = 0.0001;
-        stereoStageOff.apR.frequency.value = 1000;
-        stereoStageOff.apR.Q.value = 0.0001;
+        const wetCtx = new OfflineAudioContext(2, length, sampleRate);
+        const wetSrc = wetCtx.createBufferSource();
+        wetSrc.buffer = preStereoDryBuffer;
+        const stereoStageOff = buildStereoizerStage(wetCtx, wetSrc, false);
+        stereoStageOff.dryGainNode.gain.value = 0.0;
+        stereoStageOff.wetGainNode.gain.value = 1.0;
+        stereoStageOff.apL.frequency.value = 620 + p.width * 580;
+        stereoStageOff.apL.Q.value = 0.25 + p.width * 0.45;
+        stereoStageOff.apR.frequency.value = 1480 + p.width * 1320;
+        stereoStageOff.apR.Q.value = 0.25 + p.width * 0.45;
+        stereoStageOff.stereoOut.connect(wetCtx.destination);
+        wetSrc.start(0);
+        allpassWetBuffer = await wetCtx.startRendering();
       }
-      stereoStageOff.stereoOut.connect(preStereoCtx.destination);
-      preStereoSrc.start(0);
-      const allpassBuffer = await preStereoCtx.startRendering();
 
-      const msBuffer = applyMidSideWidthToBuffer(allpassBuffer, p.width, p.stereoActive);
+      const msBuffer = applyMidSideWidthToBuffer(preStereoDryBuffer, allpassWetBuffer, p.width, p.stereoActive);
 
       // Stage 7..10: Reverb -> Compressor -> Tape (headBump -> tapeShaper -> dcBlocker -> highRollOff) -> Limiter
       const tailSamples = Math.floor(sampleRate * 1.4);
