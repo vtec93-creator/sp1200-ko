@@ -989,46 +989,49 @@
     let audioCtx = null;
     let mediaStream = null;
     let sourceNode = null;
+
+    // 100% linear master signal chain nodes
     let inputGainNode = null;
     let inputSoftSatNode = null;
-    let preEmphasisNode = null;
-    let postBitcrusherBrightNode = null;
-    let shaperNode = null;
+    let workletNode = null;
+    let airBrightShelf = null;
+    let analogLpfNode = null;
     let subShelfNode = null;
     let kickPunchNode = null;
-    let dryGain = null;
-    let wetGain = null;
-    let masterGain = null;
 
-    // SP-1200 Analog 24dB/oct resonant ladder/SSM-style filter nodes
-    let analogLpfNode = null;
-    let analogLpfReady = false;
-
-    // Stereoizer nodes (Haas micro-delay + M/S width)
+    // Stereoizer stage nodes (Phase widener allpass L/R + M/S width)
+    let stereoAllpassL = null;
+    let stereoAllpassR = null;
     let msWorkletNode = null;
-    let msWorkletReady = false;
+    let stereoOutGain = null;
 
-    let reverbConvolver = null;
-    let reverbWetGain = null;
+    // Reverb stage nodes (dry/wet clean bus)
+    let reverbSendGain = null;
     let reverbLowCut = null;
     let reverbHighCut = null;
+    let reverbConvolver = null;
+    let reverbWetGain = null;
+    let reverbOutBus = null;
 
+    // Compressor stage node (pure series)
     let compNode = null;
-    let compWetGain = null;
-    let compDryBridge = null;
 
+    // 90's Tape Saturator stage nodes (pure series: headBump 85Hz -> tapeShaper -> dcBlocker 25Hz -> highRollOff)
     let tapeHeadBumpNode = null;
     let tapeShaperNode = null;
-    let tapeDcBlockerNode = null;
-    let tapeHfRollOffNode = null;
+    let tapeDcBlocker = null;
+    let tapeHighRollOff = null;
 
+    // Limiter, wet/dry bypass & master output
     let limNode = null;
-    let limWetGain = null;
-    let limDryBridge = null;
-
+    let wetGain = null;
+    let dryGain = null;
+    let masterGain = null;
     let recNode = null;
-    let workletNode = null;
+
     let workletReady = false;
+    let analogLpfReady = false;
+    let msWorkletReady = false;
 
     const WORKLET_CODE = `
       class SP1200Processor extends AudioWorkletProcessor {
@@ -1114,8 +1117,8 @@
       class SP1200AnalogLPF extends AudioWorkletProcessor {
         static get parameterDescriptors() {
           return [
-            { name: 'cutoff', defaultValue: 7500, minValue: 250, maxValue: 18500, automationRate: 'k-rate' },
-            { name: 'resonance', defaultValue: 0.28, minValue: 0, maxValue: 0.96, automationRate: 'k-rate' },
+            { name: 'cutoff', defaultValue: 20000, minValue: 250, maxValue: 20000, automationRate: 'k-rate' },
+            { name: 'resonance', defaultValue: 0.15, minValue: 0, maxValue: 0.96, automationRate: 'k-rate' },
             { name: 'enabled', defaultValue: 1, minValue: 0, maxValue: 1, automationRate: 'k-rate' }
           ];
         }
@@ -1144,11 +1147,13 @@
           const outR = output.length > 1 ? output[1] : outL;
 
           const rawCutoff = parameters.cutoff[0];
-          const cutoff = Math.min(sampleRate * 0.45, Math.max(80, rawCutoff));
           const res = Math.min(0.95, Math.max(0, parameters.resonance[0]));
           const enabled = parameters.enabled[0] > 0.5;
 
-          if (!enabled) {
+          // 100% transparent when OFF or cutoff at 20 kHz
+          if (!enabled || rawCutoff >= 19950) {
+            this.s1L = 0; this.s2L = 0; this.s3L = 0; this.s4L = 0;
+            this.s1R = 0; this.s2R = 0; this.s3R = 0; this.s4R = 0;
             for (let i = 0; i < inL.length; i++) {
               if (outL) outL[i] = inL[i];
               if (outR) outR[i] = inR[i];
@@ -1156,13 +1161,7 @@
             return true;
           }
 
-          let bypassMix = 0;
-          if (rawCutoff > 18500 && res < 0.20) {
-            const cutFactor = Math.min(1, Math.max(0, (rawCutoff - 18500) / (20000 - 18500)));
-            const resFactor = Math.min(1, Math.max(0, (0.20 - res) / 0.20));
-            bypassMix = cutFactor * resFactor;
-          }
-
+          const cutoff = Math.min(sampleRate * 0.45, Math.max(80, rawCutoff));
           const fc = Math.tan(Math.PI * cutoff / sampleRate);
           const g = fc / (1 + fc);
           const k = res * 3.85;
@@ -1190,11 +1189,8 @@
             const p3R = this.stepPole(p2R.y, this.s3R, g); this.s3R = p3R.nextS;
             const p4R = this.stepPole(p3R.y, this.s4R, g); this.s4R = p4R.nextS;
 
-            const finalL = p4L.y + (rawInL - p4L.y) * bypassMix;
-            const finalR = p4R.y + (rawInR - p4R.y) * bypassMix;
-
-            if (outL) outL[i] = finalL;
-            if (outR) outR[i] = finalR;
+            if (outL) outL[i] = p4L.y;
+            if (outR) outR[i] = p4R.y;
           }
 
           return true;
@@ -1207,13 +1203,13 @@
       class MidSideStereoizer extends AudioWorkletProcessor {
         static get parameterDescriptors() {
           return [
-            { name: 'width', defaultValue: 0.55, minValue: 0, maxValue: 2.0, automationRate: 'k-rate' }
+            { name: 'width', defaultValue: 0.0, minValue: 0.0, maxValue: 2.0, automationRate: 'k-rate' }
           ];
         }
 
         constructor() {
           super();
-          this.sideLpL = 0;
+          this.sideLp = 0;
         }
 
         process(inputs, outputs, parameters) {
@@ -1227,19 +1223,31 @@
           const outR = output.length > 1 ? output[1] : outL;
           const width = parameters.width[0];
 
-          const alpha = Math.min(0.5, (2 * Math.PI * 175) / sampleRate);
+          // Pure mono / transparent when width <= 0.0001
+          if (width <= 0.0001) {
+            this.sideLp = 0;
+            for (let i = 0; i < inL.length; i++) {
+              const mono = 0.5 * (inL[i] + inR[i]);
+              if (outL) outL[i] = mono;
+              if (outR) outR[i] = mono;
+            }
+            return true;
+          }
+
+          const alpha = Math.min(0.5, (2 * Math.PI * 160) / sampleRate);
 
           for (let i = 0; i < inL.length; i++) {
             const l = inL[i];
             const r = inR[i];
 
+            // For mono input (l == r), side is 0 and emerges from complementary L/R allpass phase shift
             const mid = 0.5 * (l + r);
             const side = 0.5 * (l - r);
 
-            this.sideLpL += alpha * (side - this.sideLpL);
-            const sideHi = side - this.sideLpL;
+            this.sideLp += alpha * (side - this.sideLp);
+            const sideHi = side - this.sideLp;
+            const boostedSide = sideHi * (1 + width * 1.6);
 
-            const boostedSide = sideHi * (1 + width * 1.8);
             if (outL) outL[i] = mid + boostedSide;
             if (outR) outR[i] = mid - boostedSide;
           }
@@ -1372,17 +1380,6 @@
       return curve;
     }
 
-    function makeWarmCurve(amount) {
-      const k = amount * 0.7;
-      const samples = 1024;
-      const curve = new Float32Array(samples);
-      for (let i = 0; i < samples; i++) {
-        const x = (i * 2) / samples - 1;
-        curve[i] = k < 0.01 ? x : Math.tanh(x * (1 + k)) / Math.tanh(1 + k);
-      }
-      return curve;
-    }
-
     function makeTapeSaturationCurve(amount) {
       const samples = 2048;
       const curve = new Float32Array(samples);
@@ -1392,10 +1389,9 @@
         }
         return curve;
       }
-      const drive = 1 + amount * 2.4;
+      const drive = 1 + amount * 2.2;
       const asym = amount * 0.05;
       const denom = Math.tanh(drive) || 1;
-
       for (let i = 0; i < samples; i++) {
         const x = (i * 2) / samples - 1;
         const xAsym = x + asym * x * x;
@@ -1414,9 +1410,8 @@
           bits: 15 + (12 - 15) * t
         };
       } else if (n <= 0.50) {
-        const t = (n - 0.45) / 0.05;
         return {
-          sr: Math.round(26040 + (26040 - 26040) * t),
+          sr: 26040,
           bits: 12
         };
       } else {
@@ -1435,46 +1430,46 @@
       const mapped = mapCrunchToSrAndBits(c);
       const bits = mapped.bits;
       const sr = mapped.sr;
-      const preEmphasisDb = c * 3.5;
+
+      // +2.0 dB to +4.5 dB @ 8500 Hz proportional to Crunch slider when SP-1200 is active
+      const airBrightDb = spActive ? (2.0 + sliderNorm * 2.5) : 0;
 
       const cutNorm = parseInt(cutoffSlider.value, 10) / 100;
       const cutoff = Math.round(350 * Math.pow(20000 / 350, cutNorm));
       const resNorm = parseInt(resSlider.value, 10) / 100;
       const resonance = resNorm * 0.92;
-      const lpfActive = analogLpfEnabled && fxEnabled;
+      const lpfActive = analogLpfEnabled && fxEnabled && cutoff < 19950;
 
       const bassAmt = bassEnabled && fxEnabled ? parseInt(bassSlider.value, 10) / 100 : 0;
       const subDb = bassAmt * 8.5;
       const punchDb = bassAmt * 5.0;
 
-      const width = stereoEnabled && fxEnabled ? parseInt(stereoSlider.value, 10) / 100 : 0;
+      const stereoActive = stereoEnabled && fxEnabled;
+      const width = stereoActive ? parseInt(stereoSlider.value, 10) / 100 : 0;
+
       const revMix = reverbEnabled && fxEnabled ? (parseInt(reverbSlider.value, 10) / 100) * 0.38 : 0;
 
       const compAmt = compEnabled && fxEnabled ? parseInt(compSlider.value, 10) / 100 : 0;
       const compThreshold = -11 - compAmt * 15;
       const compRatio = 2.2 + compAmt * 4.2;
-      const compMakeup = 1 + compAmt * 0.2;
-
-      const postBitcrusherBrightDb = spActive ? (1.5 + sliderNorm * 3.5) : 0;
 
       const tapeActive = tapeEnabled && fxEnabled;
       const tapeAmt = tapeActive ? parseInt(tapeSlider.value, 10) / 100 : 0;
-      const tapeHeadBumpDb = tapeActive ? tapeAmt * 3.2 : 0;
-      const tapeCutoff = tapeActive
-        ? Math.max(15500, 16000 * Math.pow(15500 / 16000, tapeAmt))
-        : 20000;
+      const tapeHeadBumpDb = tapeActive ? tapeAmt * 3.0 : 0;
+      const tapeCutoff = tapeActive ? Math.max(16000, 20000 - tapeAmt * 4000) : 20000;
 
       const limAmt = limEnabled && fxEnabled ? parseInt(limSlider.value, 10) / 100 : 0;
       const limThreshold = -2.5 - limAmt * 7.5;
-      const limDrive = 1 + limAmt * 0.55;
 
       return {
-        c, bits, sr, preEmphasisDb, postBitcrusherBrightDb,
+        c, bits, sr, airBrightDb,
         cutoff, resonance, lpfActive,
-        subDb, punchDb, width, revMix,
-        compAmt, compThreshold, compRatio, compMakeup,
+        subDb, punchDb,
+        stereoActive, width,
+        revMix,
+        compThreshold, compRatio,
         tapeAmt, tapeHeadBumpDb, tapeCutoff,
-        limAmt, limThreshold, limDrive
+        limThreshold
       };
     }
 
@@ -1488,6 +1483,27 @@
       if (inputSoftSatNode) {
         const satDrive = 1.15 + Math.max(0, raw - 0.6) * 1.4;
         inputSoftSatNode.curve = makePad5SoftSatCurve(satDrive);
+      }
+    }
+
+    function applyStereoizerParams(context, p, now) {
+      if (!stereoAllpassL || !stereoAllpassR || !msWorkletNode) return;
+      if (!p.stereoActive || p.width <= 0.0001) {
+        stereoAllpassL.frequency.setTargetAtTime(1000, now, 0.02);
+        stereoAllpassL.Q.setTargetAtTime(0.0001, now, 0.02);
+        stereoAllpassR.frequency.setTargetAtTime(1000, now, 0.02);
+        stereoAllpassR.Q.setTargetAtTime(0.0001, now, 0.02);
+        msWorkletNode.parameters.get('width').setTargetAtTime(0, now, 0.02);
+      } else {
+        // Complementary phase widener frequencies for natural stereo spread on mono/stereo sources
+        const freqL = 520 + p.width * 780;
+        const freqR = 1350 + p.width * 1850;
+        const qVal = 0.55 + p.width * 0.65;
+        stereoAllpassL.frequency.setTargetAtTime(freqL, now, 0.02);
+        stereoAllpassL.Q.setTargetAtTime(qVal, now, 0.02);
+        stereoAllpassR.frequency.setTargetAtTime(freqR, now, 0.02);
+        stereoAllpassR.Q.setTargetAtTime(qVal, now, 0.02);
+        msWorkletNode.parameters.get('width').setTargetAtTime(p.width, now, 0.02);
       }
     }
 
@@ -1517,6 +1533,17 @@
         lcdMode.textContent = 'MODE: BYPASS';
       }
 
+      if (workletNode) {
+        workletNode.parameters.get('bits').setTargetAtTime(p.bits, now, 0.02);
+        workletNode.parameters.get('targetSr').setTargetAtTime(p.sr, now, 0.02);
+        workletNode.parameters.get('amount').setTargetAtTime(p.c, now, 0.02);
+        workletNode.parameters.get('enabled').setTargetAtTime(sp1200Enabled && fxEnabled ? 1 : 0, now, 0.015);
+      }
+
+      if (airBrightShelf) {
+        airBrightShelf.gain.setTargetAtTime(p.airBrightDb, now, 0.015);
+      }
+
       if (analogLpfNode) {
         analogLpfNode.parameters.get('cutoff').setTargetAtTime(p.cutoff, now, 0.015);
         analogLpfNode.parameters.get('resonance').setTargetAtTime(p.resonance, now, 0.015);
@@ -1530,66 +1557,32 @@
         kickPunchNode.gain.setTargetAtTime(p.punchDb, now, 0.02);
       }
 
-      if (preEmphasisNode) {
-        preEmphasisNode.gain.setTargetAtTime(p.preEmphasisDb, now, 0.015);
-      }
-
-      if (shaperNode) {
-        shaperNode.curve = makeWarmCurve(p.c);
-      }
-      if (workletNode) {
-        workletNode.parameters.get('bits').setTargetAtTime(p.bits, now, 0.02);
-        workletNode.parameters.get('targetSr').setTargetAtTime(p.sr, now, 0.02);
-        workletNode.parameters.get('amount').setTargetAtTime(p.c, now, 0.02);
-        workletNode.parameters.get('enabled').setTargetAtTime(sp1200Enabled && fxEnabled ? 1 : 0, now, 0.015);
-      }
-
-      const effectiveWidth = (stereoEnabled && fxEnabled) ? p.width : 0;
-      if (msWorkletNode) {
-        msWorkletNode.parameters.get('width').setTargetAtTime(effectiveWidth, now, 0.02);
-      }
-      if (postBitcrusherBrightNode) {
-        postBitcrusherBrightNode.gain.setTargetAtTime(p.postBitcrusherBrightDb, now, 0.015);
-      }
+      applyStereoizerParams(audioCtx, p, now);
 
       if (reverbWetGain) {
         reverbWetGain.gain.setTargetAtTime(p.revMix, now, 0.02);
       }
 
-      if (compNode && compWetGain && compDryBridge) {
+      if (compNode) {
         compNode.threshold.setTargetAtTime(p.compThreshold, now, 0.02);
         compNode.ratio.setTargetAtTime(p.compRatio, now, 0.02);
         compNode.knee.setTargetAtTime(14, now, 0.02);
         compNode.attack.setTargetAtTime(0.01, now, 0.02);
         compNode.release.setTargetAtTime(0.15, now, 0.02);
-        if (compEnabled && fxEnabled) {
-          compWetGain.gain.setTargetAtTime(p.compMakeup, now, 0.02);
-          compDryBridge.gain.setTargetAtTime(0, now, 0.02);
-        } else {
-          compWetGain.gain.setTargetAtTime(0, now, 0.02);
-          compDryBridge.gain.setTargetAtTime(1, now, 0.02);
-        }
       }
 
-      if (tapeHeadBumpNode && tapeShaperNode && tapeHfRollOffNode) {
+      if (tapeHeadBumpNode && tapeShaperNode && tapeHighRollOff) {
         tapeHeadBumpNode.gain.setTargetAtTime(p.tapeHeadBumpDb, now, 0.02);
         tapeShaperNode.curve = makeTapeSaturationCurve(p.tapeAmt);
-        tapeHfRollOffNode.frequency.setTargetAtTime(p.tapeCutoff, now, 0.02);
+        tapeHighRollOff.frequency.setTargetAtTime(p.tapeCutoff, now, 0.02);
       }
 
-      if (limNode && limWetGain && limDryBridge) {
+      if (limNode) {
         limNode.threshold.setTargetAtTime(p.limThreshold, now, 0.02);
         limNode.knee.setTargetAtTime(4, now, 0.02);
         limNode.ratio.setTargetAtTime(20, now, 0.02);
         limNode.attack.setTargetAtTime(0.002, now, 0.02);
         limNode.release.setTargetAtTime(0.08, now, 0.02);
-        if (limEnabled && fxEnabled) {
-          limWetGain.gain.setTargetAtTime(p.limDrive, now, 0.02);
-          limDryBridge.gain.setTargetAtTime(0, now, 0.02);
-        } else {
-          limWetGain.gain.setTargetAtTime(0, now, 0.02);
-          limDryBridge.gain.setTargetAtTime(1, now, 0.02);
-        }
       }
     }
 
@@ -1607,102 +1600,208 @@
     }
 
     async function loadAudioWorklets() {
-      if (!audioCtx.audioWorklet) return { spOk: false, msOk: false, lpfOk: false };
+      if (!audioCtx.audioWorklet) return { spOk: false, lpfOk: false, msOk: false };
       const spOk = workletReady || await loadWorkletModule(WORKLET_CODE);
       workletReady = spOk;
-      const msOk = msWorkletReady || await loadWorkletModule(MS_WORKLET_CODE);
-      msWorkletReady = msOk;
       const lpfOk = analogLpfReady || await loadWorkletModule(ANALOG_LPF_WORKLET_CODE);
       analogLpfReady = lpfOk;
-      return { spOk, msOk, lpfOk };
+      const msOk = msWorkletReady || await loadWorkletModule(MS_WORKLET_CODE);
+      msWorkletReady = msOk;
+      return { spOk, lpfOk, msOk };
     }
 
     function buildStereoizerStage(context, inputNode, msOk) {
-      const postStereoBus = context.createGain();
+      const splitter = context.createChannelSplitter(2);
+      const merger = context.createChannelMerger(2);
 
-      let msNode = null;
+      const apL = context.createBiquadFilter();
+      apL.type = 'allpass';
+      apL.frequency.value = 1000;
+      apL.Q.value = 0.0001;
+
+      const apR = context.createBiquadFilter();
+      apR.type = 'allpass';
+      apR.frequency.value = 1000;
+      apR.Q.value = 0.0001;
+
+      const outGain = context.createGain();
+
+      // Split stereo/mono -> independent L/R allpass phase filters -> merge -> M/S width processor
+      inputNode.connect(splitter);
+      splitter.connect(apL, 0);
+      splitter.connect(apR, 1);
+      apL.connect(merger, 0, 0);
+      apR.connect(merger, 0, 1);
+
       if (msOk && context.audioWorklet) {
-        msNode = new AudioWorkletNode(context, 'ms-stereoizer', {
+        const msNode = new AudioWorkletNode(context, 'ms-stereoizer', {
           numberOfInputs: 1,
           numberOfOutputs: 1,
           outputChannelCount: [2]
         });
-        inputNode.connect(msNode);
-        msNode.connect(postStereoBus);
+        merger.connect(msNode);
+        msNode.connect(outGain);
+        return { stereoOut: outGain, apL, apR, msNode };
       } else {
-        inputNode.connect(postStereoBus);
+        merger.connect(outGain);
+        return { stereoOut: outGain, apL, apR, msNode: null };
       }
-
-      return {
-        postStereoBus,
-        msNode
-      };
     }
 
-    function runOfflineAnalogLpf(buffer, cutoff, resonance, enabled) {
-      const length = buffer.length;
-      const sampleRate = buffer.sampleRate;
-      const out = new AudioBuffer({ numberOfChannels: 2, length, sampleRate });
-      const chL = buffer.getChannelData(0);
-      const chR = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : chL;
-      const outL = out.getChannelData(0);
-      const outR = out.getChannelData(1);
+    // Builds the clean linear master chain from a given source node up to wetGain (and dryGain bypass)
+    function wireLinearMasterChain(context, entryNode, opts) {
+      const {
+        spOk,
+        lpfOk,
+        msOk,
+        onPeak
+      } = opts;
 
-      if (!enabled) {
-        outL.set(chL);
-        outR.set(chR);
-        return out;
+      let cursor = entryNode;
+
+      // 1. SP-1200 12-bit / 26.04kHz Worklet
+      let wNode = null;
+      if (spOk && context.audioWorklet) {
+        wNode = new AudioWorkletNode(context, 'sp1200-processor', {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          outputChannelCount: [2]
+        });
+        if (onPeak) {
+          wNode.port.onmessage = onPeak;
+        }
+        cursor.connect(wNode);
+        cursor = wNode;
       }
 
-      const rawCutoff = cutoff;
-      const res = Math.min(0.95, Math.max(0, resonance));
+      // 2. Air bright highshelf @ 8500 Hz
+      const brightShelf = context.createBiquadFilter();
+      brightShelf.type = 'highshelf';
+      brightShelf.frequency.value = 8500;
+      brightShelf.gain.value = 0;
+      cursor.connect(brightShelf);
+      cursor = brightShelf;
 
-      let bypassMix = 0;
-      if (rawCutoff > 18500 && res < 0.20) {
-        const cutFactor = Math.min(1, Math.max(0, (rawCutoff - 18500) / (20000 - 18500)));
-        const resFactor = Math.min(1, Math.max(0, (0.20 - res) / 0.20));
-        bypassMix = cutFactor * resFactor;
+      // 3. Analog LPF
+      let lpfNode = null;
+      if (lpfOk && context.audioWorklet) {
+        lpfNode = new AudioWorkletNode(context, 'sp1200-analog-lpf', {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          outputChannelCount: [2]
+        });
+        cursor.connect(lpfNode);
+        cursor = lpfNode;
+      } else {
+        const fbLpf = context.createBiquadFilter();
+        fbLpf.type = 'lowpass';
+        fbLpf.frequency.value = 20000;
+        cursor.connect(fbLpf);
+        cursor = fbLpf;
       }
 
-      const fc = Math.tan(Math.PI * Math.min(sampleRate * 0.45, Math.max(80, rawCutoff)) / sampleRate);
-      const g = fc / (1 + fc);
-      const k = res * 3.85;
-      const bassComp = 1 + res * 0.32;
+      // 4. subShelfNode -> 5. kickPunchNode
+      const subShelf = context.createBiquadFilter();
+      subShelf.type = 'lowshelf';
+      subShelf.frequency.value = 72;
+      subShelf.gain.value = 5.5;
 
-      let s1L = 0, s2L = 0, s3L = 0, s4L = 0;
-      let s1R = 0, s2R = 0, s3R = 0, s4R = 0;
+      const kickPunch = context.createBiquadFilter();
+      kickPunch.type = 'peaking';
+      kickPunch.frequency.value = 125;
+      kickPunch.Q.value = 1.25;
+      kickPunch.gain.value = 3.2;
 
-      const pole = (x, s) => {
-        const v = (Math.tanh(x * 1.15) - s) * g;
-        const y = Math.tanh(v + s);
-        return [y, y];
+      cursor.connect(subShelf);
+      subShelf.connect(kickPunch);
+      cursor = kickPunch;
+
+      // 6. stereoizerStage (allpass L/R + M/S)
+      const stereoStage = buildStereoizerStage(context, cursor, msOk);
+      cursor = stereoStage.stereoOut;
+
+      // 7. reverbStage (clean dry/wet bus)
+      const revBus = context.createGain();
+      const revSend = context.createGain();
+      revSend.gain.value = 1.0;
+
+      const revHp = context.createBiquadFilter();
+      revHp.type = 'highpass';
+      revHp.frequency.value = 180;
+
+      const revLp = context.createBiquadFilter();
+      revLp.type = 'lowpass';
+      revLp.frequency.value = 6500;
+
+      const revConv = context.createConvolver();
+      revConv.buffer = createImpulseResponse(context, 1.35, 2.8);
+
+      const revWet = context.createGain();
+      revWet.gain.value = 0;
+
+      cursor.connect(revBus);
+      cursor.connect(revSend);
+      revSend.connect(revHp);
+      revHp.connect(revLp);
+      revLp.connect(revConv);
+      revConv.connect(revWet);
+      revWet.connect(revBus);
+      cursor = revBus;
+
+      // 8. compNode (pure series)
+      const compressor = context.createDynamicsCompressor();
+      cursor.connect(compressor);
+      cursor = compressor;
+
+      // 9. tapeStage (headBump 85Hz -> tapeShaper -> dcBlocker 25Hz -> highRollOff) in pure series
+      const headBump = context.createBiquadFilter();
+      headBump.type = 'peaking';
+      headBump.frequency.value = 85;
+      headBump.Q.value = 1.1;
+      headBump.gain.value = 0;
+
+      const tapeShaper = context.createWaveShaper();
+      tapeShaper.oversample = 'none';
+      tapeShaper.curve = makeTapeSaturationCurve(0);
+
+      const dcBlocker = context.createBiquadFilter();
+      dcBlocker.type = 'highpass';
+      dcBlocker.frequency.value = 25;
+      dcBlocker.Q.value = 0.7;
+
+      const highRollOff = context.createBiquadFilter();
+      highRollOff.type = 'lowpass';
+      highRollOff.frequency.value = 20000;
+      highRollOff.Q.value = 0.707;
+
+      cursor.connect(headBump);
+      headBump.connect(tapeShaper);
+      tapeShaper.connect(dcBlocker);
+      dcBlocker.connect(highRollOff);
+      cursor = highRollOff;
+
+      // 10. limNode (pure series)
+      const limiter = context.createDynamicsCompressor();
+      cursor.connect(limiter);
+
+      return {
+        outputNode: limiter,
+        wNode,
+        brightShelf,
+        lpfNode,
+        subShelf,
+        kickPunch,
+        apL: stereoStage.apL,
+        apR: stereoStage.apR,
+        msNode: stereoStage.msNode,
+        revWet,
+        compressor,
+        headBump,
+        tapeShaper,
+        dcBlocker,
+        highRollOff,
+        limiter
       };
-
-      for (let i = 0; i < length; i++) {
-        const rawInL = chL[i];
-        const rawInR = chR[i];
-
-        const xL = rawInL * bassComp;
-        const uL = xL - Math.tanh(s4L * 1.35) * k;
-        let fL;
-        [fL, s1L] = pole(uL, s1L);
-        [fL, s2L] = pole(fL, s2L);
-        [fL, s3L] = pole(fL, s3L);
-        [fL, s4L] = pole(fL, s4L);
-
-        const xR = rawInR * bassComp;
-        const uR = xR - Math.tanh(s4R * 1.35) * k;
-        let fR;
-        [fR, s1R] = pole(uR, s1R);
-        [fR, s2R] = pole(fR, s2R);
-        [fR, s3R] = pole(fR, s3R);
-        [fR, s4R] = pole(fR, s4R);
-
-        outL[i] = fL + (rawInL - fL) * bypassMix;
-        outR[i] = fR + (rawInR - fR) * bypassMix;
-      }
-
-      return out;
     }
 
     async function ensureAudioGraph() {
@@ -1718,31 +1817,11 @@
         inputSoftSatNode.oversample = 'none';
         inputSoftSatNode.curve = makePad5SoftSatCurve(1.35);
 
-        dryGain = audioCtx.createGain();
         wetGain = audioCtx.createGain();
+        dryGain = audioCtx.createGain();
         masterGain = audioCtx.createGain();
 
-        shaperNode = audioCtx.createWaveShaper();
-        shaperNode.oversample = 'none';
-
-        postBitcrusherBrightNode = audioCtx.createBiquadFilter();
-        postBitcrusherBrightNode.type = 'highshelf';
-        postBitcrusherBrightNode.frequency.value = 8500;
-        postBitcrusherBrightNode.gain.value = 0;
-
-        subShelfNode = audioCtx.createBiquadFilter();
-        subShelfNode.type = 'lowshelf';
-        subShelfNode.frequency.value = 72;
-        subShelfNode.gain.value = 5.5;
-
-        kickPunchNode = audioCtx.createBiquadFilter();
-        kickPunchNode.type = 'peaking';
-        kickPunchNode.frequency.value = 125;
-        kickPunchNode.Q.value = 1.25;
-        kickPunchNode.gain.value = 3.2;
-
-        inputGainNode.connect(inputSoftSatNode);
-
+        // Recorder tap on inputSoftSatNode
         recNode = audioCtx.createScriptProcessor(2048, 2, 2);
         const silentGain = audioCtx.createGain();
         silentGain.gain.value = 0;
@@ -1760,127 +1839,40 @@
         recNode.connect(silentGain);
         silentGain.connect(audioCtx.destination);
 
-        preEmphasisNode = audioCtx.createBiquadFilter();
-        preEmphasisNode.type = 'highshelf';
-        preEmphasisNode.frequency.value = 7500;
-        preEmphasisNode.gain.value = 0;
+        const { spOk, lpfOk, msOk } = await loadAudioWorklets();
 
-        const { spOk, msOk, lpfOk } = await loadAudioWorklets();
-        if (spOk) {
-          workletNode = new AudioWorkletNode(audioCtx, 'sp1200-processor', {
-            numberOfInputs: 1,
-            numberOfOutputs: 1,
-            outputChannelCount: [2]
-          });
-          workletNode.port.onmessage = (ev) => {
+        const chain = wireLinearMasterChain(audioCtx, inputSoftSatNode, {
+          spOk,
+          lpfOk,
+          msOk,
+          onPeak: (ev) => {
             if (ev.data && ev.data.type === 'peak') {
               currentPeak = Math.max(currentPeak, ev.data.peak);
               if (ev.data.peak >= 0.96) {
                 clipHoldUntil = performance.now() + 1200;
               }
             }
-          };
-          inputSoftSatNode.connect(preEmphasisNode);
-          preEmphasisNode.connect(workletNode);
-          workletNode.connect(postBitcrusherBrightNode);
-        } else {
-          inputSoftSatNode.connect(preEmphasisNode);
-          preEmphasisNode.connect(postBitcrusherBrightNode);
-        }
+          }
+        });
 
-        postBitcrusherBrightNode.connect(shaperNode);
-        shaperNode.connect(subShelfNode);
-        subShelfNode.connect(kickPunchNode);
+        workletNode = chain.wNode;
+        airBrightShelf = chain.brightShelf;
+        analogLpfNode = chain.lpfNode;
+        subShelfNode = chain.subShelf;
+        kickPunchNode = chain.kickPunch;
+        stereoAllpassL = chain.apL;
+        stereoAllpassR = chain.apR;
+        msWorkletNode = chain.msNode;
+        reverbWetGain = chain.revWet;
+        compNode = chain.compressor;
+        tapeHeadBumpNode = chain.headBump;
+        tapeShaperNode = chain.tapeShaper;
+        tapeDcBlocker = chain.dcBlocker;
+        tapeHighRollOff = chain.highRollOff;
+        limNode = chain.limiter;
 
-        let filterOutNode = kickPunchNode;
-        if (lpfOk) {
-          analogLpfNode = new AudioWorkletNode(audioCtx, 'sp1200-analog-lpf', {
-            numberOfInputs: 1,
-            numberOfOutputs: 1,
-            outputChannelCount: [2]
-          });
-          kickPunchNode.connect(analogLpfNode);
-          filterOutNode = analogLpfNode;
-        } else {
-          const fallbackLpf = audioCtx.createBiquadFilter();
-          fallbackLpf.type = 'lowpass';
-          fallbackLpf.frequency.value = 7500;
-          fallbackLpf.Q.value = 2.5;
-          kickPunchNode.connect(fallbackLpf);
-          filterOutNode = fallbackLpf;
-        }
-
-        const stereoStage = buildStereoizerStage(audioCtx, filterOutNode, msOk);
-        msWorkletNode = stereoStage.msNode;
-        const postStereoBus = stereoStage.postStereoBus;
-
-        reverbLowCut = audioCtx.createBiquadFilter();
-        reverbLowCut.type = 'highpass';
-        reverbLowCut.frequency.value = 180;
-
-        reverbHighCut = audioCtx.createBiquadFilter();
-        reverbHighCut.type = 'lowpass';
-        reverbHighCut.frequency.value = 6500;
-
-        reverbConvolver = audioCtx.createConvolver();
-        reverbConvolver.buffer = createImpulseResponse(audioCtx, 1.35, 2.8);
-        reverbWetGain = audioCtx.createGain();
-
-        postStereoBus.connect(reverbLowCut);
-        reverbLowCut.connect(reverbHighCut);
-        reverbHighCut.connect(reverbConvolver);
-        reverbConvolver.connect(reverbWetGain);
-
-        const preCompBus = audioCtx.createGain();
-        postStereoBus.connect(preCompBus);
-        reverbWetGain.connect(preCompBus);
-
-        compNode = audioCtx.createDynamicsCompressor();
-        compWetGain = audioCtx.createGain();
-        compDryBridge = audioCtx.createGain();
-
-        preCompBus.connect(compNode);
-        compNode.connect(compWetGain);
-        preCompBus.connect(compDryBridge);
-
-        const postCompBus = audioCtx.createGain();
-        compWetGain.connect(postCompBus);
-        compDryBridge.connect(postCompBus);
-
-        tapeHeadBumpNode = audioCtx.createBiquadFilter();
-        tapeHeadBumpNode.type = 'peaking';
-        tapeHeadBumpNode.frequency.value = 85;
-        tapeHeadBumpNode.Q.value = 1.1;
-        tapeHeadBumpNode.gain.value = 0;
-
-        tapeShaperNode = audioCtx.createWaveShaper();
-        tapeShaperNode.oversample = 'none';
-        tapeShaperNode.curve = makeTapeSaturationCurve(0.35);
-
-        tapeDcBlockerNode = audioCtx.createBiquadFilter();
-        tapeDcBlockerNode.type = 'highpass';
-        tapeDcBlockerNode.frequency.value = 25;
-        tapeDcBlockerNode.Q.value = 0.7;
-
-        tapeHfRollOffNode = audioCtx.createBiquadFilter();
-        tapeHfRollOffNode.type = 'lowpass';
-        tapeHfRollOffNode.frequency.value = 16000;
-        tapeHfRollOffNode.Q.value = 0.707;
-
-        limNode = audioCtx.createDynamicsCompressor();
-        limWetGain = audioCtx.createGain();
-        limDryBridge = audioCtx.createGain();
-
-        postCompBus.connect(tapeHeadBumpNode);
-        tapeHeadBumpNode.connect(tapeShaperNode);
-        tapeShaperNode.connect(tapeDcBlockerNode);
-        tapeDcBlockerNode.connect(tapeHfRollOffNode);
-        tapeHfRollOffNode.connect(limNode);
-        limNode.connect(limWetGain);
-        preLimBus.connect(limDryBridge);
-
-        limWetGain.connect(wetGain);
-        limDryBridge.connect(wetGain);
+        // Single clean master wet + dry bypass paths into masterGain -> destination
+        chain.outputNode.connect(wetGain);
         wetGain.connect(masterGain);
 
         inputSoftSatNode.connect(dryGain);
@@ -1947,10 +1939,12 @@
       const src = audioCtx.createBufferSource();
       src.buffer = buffer;
       src.loop = true;
+
+      // Route playback buffer through the exact same master processing chain
       if (workletNode) {
         src.connect(workletNode);
-      } else {
-        src.connect(shaperNode);
+      } else if (airBrightShelf) {
+        src.connect(airBrightShelf);
       }
       src.connect(dryGain);
       src.onended = () => {
@@ -2149,39 +2143,24 @@
       await playBufferWithMasterFx(takes[0].buffer, takes[0].id);
     });
 
-    async function renderMasteredWav(take) {
-      lcdStatus.textContent = 'MASTERING...';
-      const p = getMasterParams();
-      const length = take.buffer.length;
-      const sampleRate = take.buffer.sampleRate;
-
-      const spActive = sp1200Enabled && fxEnabled;
-      const preEmphCtx = new OfflineAudioContext(2, length, sampleRate);
-      const preEmphSrc = preEmphCtx.createBufferSource();
-      preEmphSrc.buffer = take.buffer;
-      const preEmphFilter = preEmphCtx.createBiquadFilter();
-      preEmphFilter.type = 'highshelf';
-      preEmphFilter.frequency.value = 7500;
-      preEmphFilter.gain.value = spActive ? p.preEmphasisDb : 0;
-      preEmphSrc.connect(preEmphFilter);
-      preEmphFilter.connect(preEmphCtx.destination);
-      preEmphSrc.start(0);
-      const preEmphBuffer = await preEmphCtx.startRendering();
-
-      const crushedBuffer = new AudioBuffer({ numberOfChannels: 2, length, sampleRate });
-      const step = Math.pow(0.5, p.bits - 1);
-      const holdSamples = Math.max(1, sampleRate / p.sr);
+    // Deterministic offline DSP matching the exact live master chain
+    function applySampleAndHoldToBuffer(buffer, bits, sr, enabled) {
+      const length = buffer.length;
+      const sampleRate = buffer.sampleRate;
+      const out = new AudioBuffer({ numberOfChannels: 2, length, sampleRate });
+      const step = Math.pow(0.5, bits - 1);
+      const holdSamples = Math.max(1, sampleRate / sr);
 
       for (let ch = 0; ch < 2; ch++) {
-        const src = preEmphBuffer.getChannelData(ch);
-        const dst = crushedBuffer.getChannelData(ch);
+        const src = buffer.getChannelData(ch < buffer.numberOfChannels ? ch : 0);
+        const dst = out.getChannelData(ch);
+        if (!enabled) {
+          dst.set(src);
+          continue;
+        }
         let hc = 0;
         let held = 0;
         for (let i = 0; i < length; i++) {
-          if (!spActive) {
-            dst[i] = src[i];
-            continue;
-          }
           hc += 1;
           if (hc >= holdSamples) {
             hc -= holdSamples;
@@ -2190,84 +2169,186 @@
           dst[i] = held;
         }
       }
+      return out;
+    }
 
-      const postBrightCtx = new OfflineAudioContext(2, length, sampleRate);
-      const postBrightSrc = postBrightCtx.createBufferSource();
-      postBrightSrc.buffer = crushedBuffer;
-      const postBrightFilter = postBrightCtx.createBiquadFilter();
-      postBrightFilter.type = 'highshelf';
-      postBrightFilter.frequency.value = 8500;
-      postBrightFilter.gain.value = p.postBitcrusherBrightDb;
-      postBrightSrc.connect(postBrightFilter);
-      postBrightFilter.connect(postBrightCtx.destination);
-      postBrightSrc.start(0);
-      const brightCrushedBuffer = await postBrightCtx.startRendering();
+    function applyAnalogLpfToBuffer(buffer, cutoff, resonance, enabled) {
+      const length = buffer.length;
+      const sampleRate = buffer.sampleRate;
+      const out = new AudioBuffer({ numberOfChannels: 2, length, sampleRate });
+      const chL = buffer.getChannelData(0);
+      const chR = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : chL;
+      const outL = out.getChannelData(0);
+      const outR = out.getChannelData(1);
 
-      const filteredBuffer = runOfflineAnalogLpf(brightCrushedBuffer, p.cutoff, p.resonance, p.lpfActive);
+      if (!enabled || cutoff >= 19950) {
+        outL.set(chL);
+        outR.set(chR);
+        return out;
+      }
 
-      const msBuffer = new AudioBuffer({ numberOfChannels: 2, length, sampleRate });
-      const inL = filteredBuffer.getChannelData(0);
-      const inR = filteredBuffer.getChannelData(1);
-      const outL = msBuffer.getChannelData(0);
-      const outR = msBuffer.getChannelData(1);
-      const alpha = Math.min(0.5, (2 * Math.PI * 175) / sampleRate);
-      const effectiveWidth = (stereoEnabled && fxEnabled) ? p.width : 0;
-      let lpSide = 0;
+      const res = Math.min(0.95, Math.max(0, resonance));
+      const fc = Math.tan(Math.PI * Math.min(sampleRate * 0.45, Math.max(80, cutoff)) / sampleRate);
+      const g = fc / (1 + fc);
+      const k = res * 3.85;
+      const bassComp = 1 + res * 0.32;
+
+      let s1L = 0, s2L = 0, s3L = 0, s4L = 0;
+      let s1R = 0, s2R = 0, s3R = 0, s4R = 0;
+
+      const pole = (x, s) => {
+        const v = (Math.tanh(x * 1.15) - s) * g;
+        const y = Math.tanh(v + s);
+        return [y, y];
+      };
 
       for (let i = 0; i < length; i++) {
-        const l = inL[i];
-        const r = inR[i];
+        const xL = chL[i] * bassComp;
+        const uL = xL - Math.tanh(s4L * 1.35) * k;
+        let fL;
+        [fL, s1L] = pole(uL, s1L);
+        [fL, s2L] = pole(fL, s2L);
+        [fL, s3L] = pole(fL, s3L);
+        [fL, s4L] = pole(fL, s4L);
+
+        const xR = chR[i] * bassComp;
+        const uR = xR - Math.tanh(s4R * 1.35) * k;
+        let fR;
+        [fR, s1R] = pole(uR, s1R);
+        [fR, s2R] = pole(fR, s2R);
+        [fR, s3R] = pole(fR, s3R);
+        [fR, s4R] = pole(fR, s4R);
+
+        outL[i] = fL;
+        outR[i] = fR;
+      }
+      return out;
+    }
+
+    function applyMidSideWidthToBuffer(buffer, width, enabled) {
+      const length = buffer.length;
+      const sampleRate = buffer.sampleRate;
+      const out = new AudioBuffer({ numberOfChannels: 2, length, sampleRate });
+      const chL = buffer.getChannelData(0);
+      const chR = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : chL;
+      const outL = out.getChannelData(0);
+      const outR = out.getChannelData(1);
+
+      if (!enabled || width <= 0.0001) {
+        for (let i = 0; i < length; i++) {
+          const mono = 0.5 * (chL[i] + chR[i]);
+          outL[i] = mono;
+          outR[i] = mono;
+        }
+        return out;
+      }
+
+      const alpha = Math.min(0.5, (2 * Math.PI * 160) / sampleRate);
+      let sideLp = 0;
+      for (let i = 0; i < length; i++) {
+        const l = chL[i];
+        const r = chR[i];
         const mid = 0.5 * (l + r);
         const side = 0.5 * (l - r);
-        lpSide += alpha * (side - lpSide);
-        const sideHi = side - lpSide;
-        const boostedSide = sideHi * (1 + effectiveWidth * 1.8);
-
+        sideLp += alpha * (side - sideLp);
+        const sideHi = side - sideLp;
+        const boostedSide = sideHi * (1 + width * 1.6);
         outL[i] = mid + boostedSide;
         outR[i] = mid - boostedSide;
       }
+      return out;
+    }
 
-      const tailSamples = Math.floor(sampleRate * 1.4);
-      const offlineCtx = new OfflineAudioContext(2, length + tailSamples, sampleRate);
-      const srcNode = offlineCtx.createBufferSource();
-      srcNode.buffer = msBuffer;
+    async function renderMasteredWav(take) {
+      lcdStatus.textContent = 'MASTERING...';
+      const p = getMasterParams();
+      const length = take.buffer.length;
+      const sampleRate = take.buffer.sampleRate;
+      const spActive = sp1200Enabled && fxEnabled;
 
-      const shaper = offlineCtx.createWaveShaper();
-      shaper.oversample = 'none';
-      shaper.curve = makeWarmCurve(p.c);
+      // Stage 1: SP-1200 Sample-and-Hold & 12-bit quantization
+      const crushedBuffer = applySampleAndHoldToBuffer(take.buffer, p.bits, p.sr, spActive);
 
-      const subShelf = offlineCtx.createBiquadFilter();
+      // Stage 2: Air bright highshelf @ 8500 Hz
+      const airCtx = new OfflineAudioContext(2, length, sampleRate);
+      const airSrc = airCtx.createBufferSource();
+      airSrc.buffer = crushedBuffer;
+      const airShelf = airCtx.createBiquadFilter();
+      airShelf.type = 'highshelf';
+      airShelf.frequency.value = 8500;
+      airShelf.gain.value = p.airBrightDb;
+      airSrc.connect(airShelf);
+      airShelf.connect(airCtx.destination);
+      airSrc.start(0);
+      const airBuffer = await airCtx.startRendering();
+
+      // Stage 3: Analog LPF
+      const lpfBuffer = applyAnalogLpfToBuffer(airBuffer, p.cutoff, p.resonance, p.lpfActive);
+
+      // Stage 4 & 5: subShelf -> kickPunch -> stereoizerStage (allpass L/R + M/S)
+      const preStereoCtx = new OfflineAudioContext(2, length, sampleRate);
+      const preStereoSrc = preStereoCtx.createBufferSource();
+      preStereoSrc.buffer = lpfBuffer;
+
+      const subShelf = preStereoCtx.createBiquadFilter();
       subShelf.type = 'lowshelf';
       subShelf.frequency.value = 72;
       subShelf.gain.value = p.subDb;
 
-      const kickPunch = offlineCtx.createBiquadFilter();
+      const kickPunch = preStereoCtx.createBiquadFilter();
       kickPunch.type = 'peaking';
       kickPunch.frequency.value = 125;
       kickPunch.Q.value = 1.25;
       kickPunch.gain.value = p.punchDb;
 
+      preStereoSrc.connect(subShelf);
+      subShelf.connect(kickPunch);
+
+      const stereoStageOff = buildStereoizerStage(preStereoCtx, kickPunch, false);
+      if (p.stereoActive && p.width > 0.0001) {
+        stereoStageOff.apL.frequency.value = 520 + p.width * 780;
+        stereoStageOff.apL.Q.value = 0.55 + p.width * 0.65;
+        stereoStageOff.apR.frequency.value = 1350 + p.width * 1850;
+        stereoStageOff.apR.Q.value = 0.55 + p.width * 0.65;
+      } else {
+        stereoStageOff.apL.frequency.value = 1000;
+        stereoStageOff.apL.Q.value = 0.0001;
+        stereoStageOff.apR.frequency.value = 1000;
+        stereoStageOff.apR.Q.value = 0.0001;
+      }
+      stereoStageOff.stereoOut.connect(preStereoCtx.destination);
+      preStereoSrc.start(0);
+      const allpassBuffer = await preStereoCtx.startRendering();
+
+      const msBuffer = applyMidSideWidthToBuffer(allpassBuffer, p.width, p.stereoActive);
+
+      // Stage 7..10: Reverb -> Compressor -> Tape (headBump -> tapeShaper -> dcBlocker -> highRollOff) -> Limiter
+      const tailSamples = Math.floor(sampleRate * 1.4);
+      const offlineCtx = new OfflineAudioContext(2, length + tailSamples, sampleRate);
+      const srcNode = offlineCtx.createBufferSource();
+      srcNode.buffer = msBuffer;
+
+      const revBus = offlineCtx.createGain();
+      const revSend = offlineCtx.createGain();
+      revSend.gain.value = 1.0;
       const revHp = offlineCtx.createBiquadFilter();
       revHp.type = 'highpass';
       revHp.frequency.value = 180;
       const revLp = offlineCtx.createBiquadFilter();
       revLp.type = 'lowpass';
       revLp.frequency.value = 6500;
-      const conv = offlineCtx.createConvolver();
-      conv.buffer = createImpulseResponse(offlineCtx, 1.35, 2.8);
-      const revGain = offlineCtx.createGain();
-      revGain.gain.value = p.revMix;
+      const revConv = offlineCtx.createConvolver();
+      revConv.buffer = createImpulseResponse(offlineCtx, 1.35, 2.8);
+      const revWet = offlineCtx.createGain();
+      revWet.gain.value = p.revMix;
 
-      const preComp = offlineCtx.createGain();
-      srcNode.connect(shaper);
-      shaper.connect(subShelf);
-      subShelf.connect(kickPunch);
-      kickPunch.connect(preComp);
-      kickPunch.connect(revHp);
+      srcNode.connect(revBus);
+      srcNode.connect(revSend);
+      revSend.connect(revHp);
       revHp.connect(revLp);
-      revLp.connect(conv);
-      conv.connect(revGain);
-      revGain.connect(preComp);
+      revLp.connect(revConv);
+      revConv.connect(revWet);
+      revWet.connect(revBus);
 
       const comp = offlineCtx.createDynamicsCompressor();
       comp.threshold.value = p.compThreshold;
@@ -2275,33 +2356,26 @@
       comp.knee.value = 14;
       comp.attack.value = 0.01;
       comp.release.value = 0.15;
-      const compGain = offlineCtx.createGain();
-      compGain.gain.value = compEnabled ? p.compMakeup : 1;
 
-      const postCompOffline = offlineCtx.createGain();
-      preComp.connect(comp);
-      comp.connect(compGain);
-      compGain.connect(postCompOffline);
+      const headBump = offlineCtx.createBiquadFilter();
+      headBump.type = 'peaking';
+      headBump.frequency.value = 85;
+      headBump.Q.value = 1.1;
+      headBump.gain.value = p.tapeHeadBumpDb;
 
-      const tapeHeadBumpOff = offlineCtx.createBiquadFilter();
-      tapeHeadBumpOff.type = 'peaking';
-      tapeHeadBumpOff.frequency.value = 85;
-      tapeHeadBumpOff.Q.value = 1.1;
-      tapeHeadBumpOff.gain.value = p.tapeHeadBumpDb;
+      const tapeShaper = offlineCtx.createWaveShaper();
+      tapeShaper.oversample = 'none';
+      tapeShaper.curve = makeTapeSaturationCurve(p.tapeAmt);
 
-      const tapeShaperOff = offlineCtx.createWaveShaper();
-      tapeShaperOff.oversample = 'none';
-      tapeShaperOff.curve = makeTapeSaturationCurve(p.tapeAmt);
+      const dcBlocker = offlineCtx.createBiquadFilter();
+      dcBlocker.type = 'highpass';
+      dcBlocker.frequency.value = 25;
+      dcBlocker.Q.value = 0.7;
 
-      const tapeDcBlockerOff = offlineCtx.createBiquadFilter();
-      tapeDcBlockerOff.type = 'highpass';
-      tapeDcBlockerOff.frequency.value = 25;
-      tapeDcBlockerOff.Q.value = 0.7;
-
-      const tapeHfOff = offlineCtx.createBiquadFilter();
-      tapeHfOff.type = 'lowpass';
-      tapeHfOff.frequency.value = p.tapeCutoff;
-      tapeHfOff.Q.value = 0.707;
+      const highRollOff = offlineCtx.createBiquadFilter();
+      highRollOff.type = 'lowpass';
+      highRollOff.frequency.value = p.tapeCutoff;
+      highRollOff.Q.value = 0.707;
 
       const lim = offlineCtx.createDynamicsCompressor();
       lim.threshold.value = p.limThreshold;
@@ -2309,16 +2383,14 @@
       lim.ratio.value = 20;
       lim.attack.value = 0.002;
       lim.release.value = 0.08;
-      const limGain = offlineCtx.createGain();
-      limGain.gain.value = limEnabled ? p.limDrive : 1;
 
-      postCompOffline.connect(tapeHeadBumpOff);
-      tapeHeadBumpOff.connect(tapeShaperOff);
-      tapeShaperOff.connect(tapeDcBlockerOff);
-      tapeDcBlockerOff.connect(tapeHfOff);
-      tapeHfOff.connect(lim);
-      lim.connect(limGain);
-      limGain.connect(offlineCtx.destination);
+      revBus.connect(comp);
+      comp.connect(headBump);
+      headBump.connect(tapeShaper);
+      tapeShaper.connect(dcBlocker);
+      dcBlocker.connect(highRollOff);
+      highRollOff.connect(lim);
+      lim.connect(offlineCtx.destination);
 
       srcNode.start(0);
       const rendered = await offlineCtx.startRendering();
