@@ -908,6 +908,23 @@
       </div>
     </div>
 
+    <!-- 90's Tape Saturator (Head Bump + Asymmetric Magnetic Saturation + HF Roll-off) -->
+    <div class="fader-panel">
+      <div class="fader-header">
+        <div class="fader-title-group">
+          <span>90's TAPE SATURATOR</span>
+          <button id="btnTape" class="fx-toggle-btn on" type="button">ON</button>
+        </div>
+        <span id="tapeVal" class="fader-val">35%</span>
+      </div>
+      <input id="tapeSlider" class="fx-slider" type="range" min="0" max="100" value="35" />
+      <div class="fader-scale">
+        <span>CLEAN</span>
+        <span>WARM 15 IPS</span>
+        <span>HOT REEL</span>
+      </div>
+    </div>
+
     <div class="fader-panel">
       <div class="fader-header">
         <div class="fader-title-group">
@@ -963,7 +980,8 @@
       <b>1. Entrada & Saturación:</b> ganancia pensada para señal caliente del PO-33 (Pad 3) con saturación suave tipo etapa analógica.<br />
       <b>2. Bitcooker / Sample Rate & Bits:</b> reducción de resolución y frecuencia de muestreo con calidez armónica para ese grano clásico.<br />
       <b>3. Analog LPF 24dB/oct + Resonancia:</b> filtro paso bajo de 4 polos con pico resonante y compensación de graves.<br />
-      <b>4. Low Body, Stereoizer, Reverb, Comp & Limiter:</b> refuerzo de sub y pegada de bombo, apertura estéreo/Haas, espacio, pegada/cola y control final del master.
+      <b>4. Low Body, Stereoizer, Reverb & Comp:</b> refuerzo de sub y pegada de bombo, apertura estéreo/Haas, espacio y compresión.<br />
+      <b>5. 90's Tape Saturator & Limiter:</b> realce de bobina a 85 Hz, saturación magnética asimétrica con recorte suave de agudos y control final con limitador.
     </div>
   </div>
 
@@ -998,6 +1016,12 @@
     let compNode = null;
     let compWetGain = null;
     let compDryBridge = null;
+
+    let tapeHeadBumpNode = null;
+    let tapeShaperNode = null;
+    let tapeHfRollOffNode = null;
+    let tapeWetGain = null;
+    let tapeDryBridge = null;
 
     let limNode = null;
     let limWetGain = null;
@@ -1089,7 +1113,6 @@
       registerProcessor('sp1200-processor', SP1200Processor);
     `;
 
-    // 4-pole (24dB/oct) analog low-pass filter emulation with tanh stage saturation & resonance
     const ANALOG_LPF_WORKLET_CODE = `
       class SP1200AnalogLPF extends AudioWorkletProcessor {
         static get parameterDescriptors() {
@@ -1135,11 +1158,9 @@
             return true;
           }
 
-          // Bilinear/analog frequency warp approximation for 4-pole ladder
           const fc = Math.tan(Math.PI * cutoff / sampleRate);
           const g = fc / (1 + fc);
           const k = res * 3.85;
-          // Slight bass compensation as resonance feedback rises so low-end stays solid
           const bassComp = 1 + res * 0.32;
 
           for (let i = 0; i < inL.length; i++) {
@@ -1230,6 +1251,7 @@
     let stereoEnabled = true;
     let reverbEnabled = true;
     let compEnabled = true;
+    let tapeEnabled = true;
     let limEnabled = true;
 
     let recordedLeft = [];
@@ -1281,6 +1303,10 @@
     const btnComp = document.getElementById('btnComp');
     const compSlider = document.getElementById('compSlider');
     const compVal = document.getElementById('compVal');
+
+    const btnTape = document.getElementById('btnTape');
+    const tapeSlider = document.getElementById('tapeSlider');
+    const tapeVal = document.getElementById('tapeVal');
 
     const btnLim = document.getElementById('btnLim');
     const limSlider = document.getElementById('limSlider');
@@ -1346,13 +1372,39 @@
       return curve;
     }
 
+    function makeTapeSaturationCurve(amount) {
+      const samples = 2048;
+      const curve = new Float32Array(samples);
+      if (amount <= 0.001) {
+        for (let i = 0; i < samples; i++) {
+          curve[i] = (i * 2) / samples - 1;
+        }
+        return curve;
+      }
+      const drive = 1 + amount * 3.1;
+      const asym = amount * 0.16;
+      const bias = amount * 0.045;
+      const normMax = Math.max(
+        Math.abs(Math.tanh(drive * (1 + bias + asym))),
+        Math.abs(Math.tanh(drive * (-1 + bias + asym)))
+      ) || 1;
+      const dcOffset = Math.tanh(drive * (bias + asym * 0));
+
+      for (let i = 0; i < samples; i++) {
+        const x = (i * 2) / samples - 1;
+        const shapedIn = x + asym * x * x + bias;
+        const y = (Math.tanh(drive * shapedIn) - dcOffset) / normMax;
+        curve[i] = Math.max(-1, Math.min(1, y));
+      }
+      return curve;
+    }
+
     function getMasterParams() {
       const spActive = sp1200Enabled && fxEnabled;
       const c = spActive ? parseInt(crunchSlider.value, 10) / 100 : 0;
       const bits = 13 - c * 1.4;
       const sr = Math.round(28000 - c * 2200);
 
-      // Exponential frequency mapping from ~350 Hz up to ~16000 Hz
       const cutNorm = parseInt(cutoffSlider.value, 10) / 100;
       const cutoff = Math.round(350 * Math.pow(16000 / 350, cutNorm));
       const resNorm = parseInt(resSlider.value, 10) / 100;
@@ -1371,6 +1423,11 @@
       const compRatio = 2.2 + compAmt * 4.2;
       const compMakeup = 1 + compAmt * 0.2;
 
+      const tapeAmt = tapeEnabled && fxEnabled ? parseInt(tapeSlider.value, 10) / 100 : 0;
+      const tapeHeadBumpDb = tapeAmt * 3.2;
+      const tapeCutoff = 16000 * Math.pow(11500 / 16000, tapeAmt);
+      const tapeCompGain = 1 / (1 + tapeAmt * 0.14);
+
       const limAmt = limEnabled && fxEnabled ? parseInt(limSlider.value, 10) / 100 : 0;
       const limThreshold = -2.5 - limAmt * 7.5;
       const limDrive = 1 + limAmt * 0.55;
@@ -1380,6 +1437,7 @@
         cutoff, resonance, lpfActive,
         subDb, punchDb, width, revMix,
         compAmt, compThreshold, compRatio, compMakeup,
+        tapeAmt, tapeHeadBumpDb, tapeCutoff, tapeCompGain,
         limAmt, limThreshold, limDrive
       };
     }
@@ -1406,6 +1464,7 @@
       stereoVal.textContent = `${stereoSlider.value}%`;
       reverbVal.textContent = `${reverbSlider.value}%`;
       compVal.textContent = `${compSlider.value}%`;
+      tapeVal.textContent = `${tapeSlider.value}%`;
       limVal.textContent = `${limSlider.value}%`;
       lcdRate.textContent = analogLpfEnabled ? `LPF: ${formatCutoffLabel(p.cutoff)}` : 'LPF: OFF';
 
@@ -1470,6 +1529,19 @@
         } else {
           compWetGain.gain.setTargetAtTime(0, now, 0.02);
           compDryBridge.gain.setTargetAtTime(1, now, 0.02);
+        }
+      }
+
+      if (tapeHeadBumpNode && tapeShaperNode && tapeHfRollOffNode && tapeWetGain && tapeDryBridge) {
+        tapeHeadBumpNode.gain.setTargetAtTime(p.tapeHeadBumpDb, now, 0.02);
+        tapeShaperNode.curve = makeTapeSaturationCurve(p.tapeAmt);
+        tapeHfRollOffNode.frequency.setTargetAtTime(p.tapeCutoff, now, 0.02);
+        if (tapeEnabled && fxEnabled) {
+          tapeWetGain.gain.setTargetAtTime(p.tapeCompGain, now, 0.02);
+          tapeDryBridge.gain.setTargetAtTime(0, now, 0.02);
+        } else {
+          tapeWetGain.gain.setTargetAtTime(0, now, 0.02);
+          tapeDryBridge.gain.setTargetAtTime(1, now, 0.02);
         }
       }
 
@@ -1737,13 +1809,41 @@
         compWetGain.connect(postCompBus);
         compDryBridge.connect(postCompBus);
 
+        tapeHeadBumpNode = audioCtx.createBiquadFilter();
+        tapeHeadBumpNode.type = 'peaking';
+        tapeHeadBumpNode.frequency.value = 85;
+        tapeHeadBumpNode.Q.value = 1.1;
+        tapeHeadBumpNode.gain.value = 0;
+
+        tapeShaperNode = audioCtx.createWaveShaper();
+        tapeShaperNode.oversample = '2x';
+        tapeShaperNode.curve = makeTapeSaturationCurve(0.35);
+
+        tapeHfRollOffNode = audioCtx.createBiquadFilter();
+        tapeHfRollOffNode.type = 'lowpass';
+        tapeHfRollOffNode.frequency.value = 14000;
+        tapeHfRollOffNode.Q.value = 0.707;
+
+        tapeWetGain = audioCtx.createGain();
+        tapeDryBridge = audioCtx.createGain();
+
+        postCompBus.connect(tapeHeadBumpNode);
+        tapeHeadBumpNode.connect(tapeShaperNode);
+        tapeShaperNode.connect(tapeHfRollOffNode);
+        tapeHfRollOffNode.connect(tapeWetGain);
+        postCompBus.connect(tapeDryBridge);
+
+        const preLimBus = audioCtx.createGain();
+        tapeWetGain.connect(preLimBus);
+        tapeDryBridge.connect(preLimBus);
+
         limNode = audioCtx.createDynamicsCompressor();
         limWetGain = audioCtx.createGain();
         limDryBridge = audioCtx.createGain();
 
-        postCompBus.connect(limNode);
+        preLimBus.connect(limNode);
         limNode.connect(limWetGain);
-        postCompBus.connect(limDryBridge);
+        preLimBus.connect(limDryBridge);
 
         limWetGain.connect(wetGain);
         limDryBridge.connect(wetGain);
@@ -1915,6 +2015,13 @@
       updateMasterSettings();
     });
 
+    btnTape.addEventListener('click', () => {
+      tapeEnabled = !tapeEnabled;
+      btnTape.textContent = tapeEnabled ? 'ON' : 'OFF';
+      btnTape.classList.toggle('on', tapeEnabled);
+      updateMasterSettings();
+    });
+
     btnLim.addEventListener('click', () => {
       limEnabled = !limEnabled;
       btnLim.textContent = limEnabled ? 'ON' : 'OFF';
@@ -1930,6 +2037,7 @@
     stereoSlider.addEventListener('input', updateMasterSettings);
     reverbSlider.addEventListener('input', updateMasterSettings);
     compSlider.addEventListener('input', updateMasterSettings);
+    tapeSlider.addEventListener('input', updateMasterSettings);
     limSlider.addEventListener('input', updateMasterSettings);
 
     btnRec.addEventListener('click', async () => {
@@ -2118,6 +2226,46 @@
       const compGain = offlineCtx.createGain();
       compGain.gain.value = compEnabled ? p.compMakeup : 1;
 
+      const postCompOffline = offlineCtx.createGain();
+      preComp.connect(comp);
+      comp.connect(compGain);
+      compGain.connect(postCompOffline);
+
+      const tapeHeadBumpOff = offlineCtx.createBiquadFilter();
+      tapeHeadBumpOff.type = 'peaking';
+      tapeHeadBumpOff.frequency.value = 85;
+      tapeHeadBumpOff.Q.value = 1.1;
+      tapeHeadBumpOff.gain.value = p.tapeHeadBumpDb;
+
+      const tapeShaperOff = offlineCtx.createWaveShaper();
+      tapeShaperOff.oversample = '2x';
+      tapeShaperOff.curve = makeTapeSaturationCurve(p.tapeAmt);
+
+      const tapeHfOff = offlineCtx.createBiquadFilter();
+      tapeHfOff.type = 'lowpass';
+      tapeHfOff.frequency.value = p.tapeCutoff;
+      tapeHfOff.Q.value = 0.707;
+
+      const tapeWetOff = offlineCtx.createGain();
+      const tapeDryOff = offlineCtx.createGain();
+      if (tapeEnabled && fxEnabled) {
+        tapeWetOff.gain.value = p.tapeCompGain;
+        tapeDryOff.gain.value = 0;
+      } else {
+        tapeWetOff.gain.value = 0;
+        tapeDryOff.gain.value = 1;
+      }
+
+      postCompOffline.connect(tapeHeadBumpOff);
+      tapeHeadBumpOff.connect(tapeShaperOff);
+      tapeShaperOff.connect(tapeHfOff);
+      tapeHfOff.connect(tapeWetOff);
+      postCompOffline.connect(tapeDryOff);
+
+      const preLimOff = offlineCtx.createGain();
+      tapeWetOff.connect(preLimOff);
+      tapeDryOff.connect(preLimOff);
+
       const lim = offlineCtx.createDynamicsCompressor();
       lim.threshold.value = p.limThreshold;
       lim.knee.value = 4;
@@ -2127,9 +2275,7 @@
       const limGain = offlineCtx.createGain();
       limGain.gain.value = limEnabled ? p.limDrive : 1;
 
-      preComp.connect(comp);
-      comp.connect(compGain);
-      compGain.connect(lim);
+      preLimOff.connect(lim);
       lim.connect(limGain);
       limGain.connect(offlineCtx.destination);
 
@@ -2377,7 +2523,6 @@
 
     function saveTakeToLsFallback(take, chL, chR) {
       try {
-        // Only store in localStorage if compact (~<= 1.2 MB raw PCM) so quota is safe
         if (chL.length > 300000) return false;
         const i16L = float32ToInt16Array(chL);
         const i16R = float32ToInt16Array(chR);
@@ -2594,6 +2739,8 @@
           reverb: parseInt(reverbSlider.value, 10),
           compEnabled: Boolean(compEnabled),
           comp: parseInt(compSlider.value, 10),
+          tapeEnabled: Boolean(tapeEnabled),
+          tape: parseInt(tapeSlider.value, 10),
           limEnabled: Boolean(limEnabled),
           lim: parseInt(limSlider.value, 10)
         };
@@ -2647,6 +2794,10 @@
         compEnabled = state.compEnabled !== undefined ? Boolean(state.compEnabled) : true;
         syncToggleButton(btnComp, compEnabled);
         if (typeof state.comp === 'number') compSlider.value = String(state.comp);
+
+        tapeEnabled = state.tapeEnabled !== undefined ? Boolean(state.tapeEnabled) : true;
+        syncToggleButton(btnTape, tapeEnabled);
+        if (typeof state.tape === 'number') tapeSlider.value = String(state.tape);
 
         limEnabled = state.limEnabled !== undefined ? Boolean(state.limEnabled) : true;
         syncToggleButton(btnLim, limEnabled);
