@@ -1019,9 +1019,8 @@
 
     let tapeHeadBumpNode = null;
     let tapeShaperNode = null;
+    let tapeDcBlockerNode = null;
     let tapeHfRollOffNode = null;
-    let tapeWetGain = null;
-    let tapeDryBridge = null;
 
     let limNode = null;
     let limWetGain = null;
@@ -1393,19 +1392,14 @@
         }
         return curve;
       }
-      const drive = 1 + amount * 3.1;
-      const asym = amount * 0.16;
-      const bias = amount * 0.045;
-      const normMax = Math.max(
-        Math.abs(Math.tanh(drive * (1 + bias + asym))),
-        Math.abs(Math.tanh(drive * (-1 + bias + asym)))
-      ) || 1;
-      const dcOffset = Math.tanh(drive * (bias + asym * 0));
+      const drive = 1 + amount * 2.4;
+      const asym = amount * 0.05;
+      const denom = Math.tanh(drive) || 1;
 
       for (let i = 0; i < samples; i++) {
         const x = (i * 2) / samples - 1;
-        const shapedIn = x + asym * x * x + bias;
-        const y = (Math.tanh(drive * shapedIn) - dcOffset) / normMax;
+        const xAsym = x + asym * x * x;
+        const y = Math.tanh(xAsym * drive) / denom;
         curve[i] = Math.max(-1, Math.min(1, y));
       }
       return curve;
@@ -1463,10 +1457,12 @@
 
       const postBitcrusherBrightDb = spActive ? (1.5 + sliderNorm * 3.5) : 0;
 
-      const tapeAmt = tapeEnabled && fxEnabled ? parseInt(tapeSlider.value, 10) / 100 : 0;
-      const tapeHeadBumpDb = tapeAmt * 3.2;
-      const tapeCutoff = Math.max(15500, 16000 * Math.pow(15500 / 16000, tapeAmt));
-      const tapeCompGain = 1 / (1 + tapeAmt * 0.14);
+      const tapeActive = tapeEnabled && fxEnabled;
+      const tapeAmt = tapeActive ? parseInt(tapeSlider.value, 10) / 100 : 0;
+      const tapeHeadBumpDb = tapeActive ? tapeAmt * 3.2 : 0;
+      const tapeCutoff = tapeActive
+        ? Math.max(15500, 16000 * Math.pow(15500 / 16000, tapeAmt))
+        : 20000;
 
       const limAmt = limEnabled && fxEnabled ? parseInt(limSlider.value, 10) / 100 : 0;
       const limThreshold = -2.5 - limAmt * 7.5;
@@ -1477,7 +1473,7 @@
         cutoff, resonance, lpfActive,
         subDb, punchDb, width, revMix,
         compAmt, compThreshold, compRatio, compMakeup,
-        tapeAmt, tapeHeadBumpDb, tapeCutoff, tapeCompGain,
+        tapeAmt, tapeHeadBumpDb, tapeCutoff,
         limAmt, limThreshold, limDrive
       };
     }
@@ -1575,17 +1571,10 @@
         }
       }
 
-      if (tapeHeadBumpNode && tapeShaperNode && tapeHfRollOffNode && tapeWetGain && tapeDryBridge) {
+      if (tapeHeadBumpNode && tapeShaperNode && tapeHfRollOffNode) {
         tapeHeadBumpNode.gain.setTargetAtTime(p.tapeHeadBumpDb, now, 0.02);
         tapeShaperNode.curve = makeTapeSaturationCurve(p.tapeAmt);
         tapeHfRollOffNode.frequency.setTargetAtTime(p.tapeCutoff, now, 0.02);
-        if (tapeEnabled && fxEnabled) {
-          tapeWetGain.gain.setTargetAtTime(p.tapeCompGain, now, 0.02);
-          tapeDryBridge.gain.setTargetAtTime(0, now, 0.02);
-        } else {
-          tapeWetGain.gain.setTargetAtTime(0, now, 0.02);
-          tapeDryBridge.gain.setTargetAtTime(1, now, 0.02);
-        }
       }
 
       if (limNode && limWetGain && limDryBridge) {
@@ -1868,29 +1857,25 @@
         tapeShaperNode.oversample = 'none';
         tapeShaperNode.curve = makeTapeSaturationCurve(0.35);
 
+        tapeDcBlockerNode = audioCtx.createBiquadFilter();
+        tapeDcBlockerNode.type = 'highpass';
+        tapeDcBlockerNode.frequency.value = 25;
+        tapeDcBlockerNode.Q.value = 0.7;
+
         tapeHfRollOffNode = audioCtx.createBiquadFilter();
         tapeHfRollOffNode.type = 'lowpass';
-        tapeHfRollOffNode.frequency.value = 14000;
+        tapeHfRollOffNode.frequency.value = 16000;
         tapeHfRollOffNode.Q.value = 0.707;
-
-        tapeWetGain = audioCtx.createGain();
-        tapeDryBridge = audioCtx.createGain();
-
-        postCompBus.connect(tapeHeadBumpNode);
-        tapeHeadBumpNode.connect(tapeShaperNode);
-        tapeShaperNode.connect(tapeHfRollOffNode);
-        tapeHfRollOffNode.connect(tapeWetGain);
-        postCompBus.connect(tapeDryBridge);
-
-        const preLimBus = audioCtx.createGain();
-        tapeWetGain.connect(preLimBus);
-        tapeDryBridge.connect(preLimBus);
 
         limNode = audioCtx.createDynamicsCompressor();
         limWetGain = audioCtx.createGain();
         limDryBridge = audioCtx.createGain();
 
-        preLimBus.connect(limNode);
+        postCompBus.connect(tapeHeadBumpNode);
+        tapeHeadBumpNode.connect(tapeShaperNode);
+        tapeShaperNode.connect(tapeDcBlockerNode);
+        tapeDcBlockerNode.connect(tapeHfRollOffNode);
+        tapeHfRollOffNode.connect(limNode);
         limNode.connect(limWetGain);
         preLimBus.connect(limDryBridge);
 
@@ -2308,30 +2293,15 @@
       tapeShaperOff.oversample = 'none';
       tapeShaperOff.curve = makeTapeSaturationCurve(p.tapeAmt);
 
+      const tapeDcBlockerOff = offlineCtx.createBiquadFilter();
+      tapeDcBlockerOff.type = 'highpass';
+      tapeDcBlockerOff.frequency.value = 25;
+      tapeDcBlockerOff.Q.value = 0.7;
+
       const tapeHfOff = offlineCtx.createBiquadFilter();
       tapeHfOff.type = 'lowpass';
       tapeHfOff.frequency.value = p.tapeCutoff;
       tapeHfOff.Q.value = 0.707;
-
-      const tapeWetOff = offlineCtx.createGain();
-      const tapeDryOff = offlineCtx.createGain();
-      if (tapeEnabled && fxEnabled) {
-        tapeWetOff.gain.value = p.tapeCompGain;
-        tapeDryOff.gain.value = 0;
-      } else {
-        tapeWetOff.gain.value = 0;
-        tapeDryOff.gain.value = 1;
-      }
-
-      postCompOffline.connect(tapeHeadBumpOff);
-      tapeHeadBumpOff.connect(tapeShaperOff);
-      tapeShaperOff.connect(tapeHfOff);
-      tapeHfOff.connect(tapeWetOff);
-      postCompOffline.connect(tapeDryOff);
-
-      const preLimOff = offlineCtx.createGain();
-      tapeWetOff.connect(preLimOff);
-      tapeDryOff.connect(preLimOff);
 
       const lim = offlineCtx.createDynamicsCompressor();
       lim.threshold.value = p.limThreshold;
@@ -2342,7 +2312,11 @@
       const limGain = offlineCtx.createGain();
       limGain.gain.value = limEnabled ? p.limDrive : 1;
 
-      preLimOff.connect(lim);
+      postCompOffline.connect(tapeHeadBumpOff);
+      tapeHeadBumpOff.connect(tapeShaperOff);
+      tapeShaperOff.connect(tapeDcBlockerOff);
+      tapeDcBlockerOff.connect(tapeHfOff);
+      tapeHfOff.connect(lim);
       lim.connect(limGain);
       limGain.connect(offlineCtx.destination);
 
