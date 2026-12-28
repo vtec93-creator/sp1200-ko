@@ -772,7 +772,7 @@
         <canvas id="scope" width="360" height="44"></canvas>
         <div class="lcd-sub">
           <span id="lcdHint">USA AURICULARES PARA MONITOR</span>
-          <span id="lcdRate">LPF: 16.0kHz</span>
+          <span id="lcdRate">LPF: 20.0kHz</span>
         </div>
       </div>
     </div>
@@ -829,20 +829,20 @@
           <span>SP-1200 ANALOG LPF (24dB)</span>
           <button id="btnAnalogLpf" class="fx-toggle-btn on" type="button">ON</button>
         </div>
-        <span id="cutoffVal" class="fader-val filter-val">16.0kHz</span>
+        <span id="cutoffVal" class="fader-val filter-val">20.0kHz</span>
       </div>
       <input id="cutoffSlider" class="filter-slider" type="range" min="0" max="100" value="100" />
       <div class="fader-scale">
         <span>350Hz DARK</span>
         <span>CUTOFF</span>
-        <span>16kHz OPEN</span>
+        <span>20kHz OPEN</span>
       </div>
 
       <div class="fader-header" style="margin-top: 4px;">
         <span>FILTER RESONANCE (Q / FEEDBACK)</span>
-        <span id="resVal" class="fader-val filter-val">66%</span>
+        <span id="resVal" class="fader-val filter-val">15%</span>
       </div>
-      <input id="resSlider" class="filter-slider" type="range" min="0" max="100" value="66" />
+      <input id="resSlider" class="filter-slider" type="range" min="0" max="100" value="15" />
       <div class="fader-scale">
         <span>FLAT</span>
         <span>SINGING PEAK</span>
@@ -991,6 +991,7 @@
     let sourceNode = null;
     let inputGainNode = null;
     let inputSoftSatNode = null;
+    let preEmphasisNode = null;
     let shaperNode = null;
     let subShelfNode = null;
     let kickPunchNode = null;
@@ -1035,9 +1036,9 @@
       class SP1200Processor extends AudioWorkletProcessor {
         static get parameterDescriptors() {
           return [
-            { name: 'bits', defaultValue: 12.6, minValue: 10.5, maxValue: 16, automationRate: 'k-rate' },
-            { name: 'targetSr', defaultValue: 26040, minValue: 18000, maxValue: 48000, automationRate: 'k-rate' },
-            { name: 'amount', defaultValue: 0.15, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+            { name: 'bits', defaultValue: 12.0, minValue: 9.0, maxValue: 16, automationRate: 'k-rate' },
+            { name: 'targetSr', defaultValue: 26040, minValue: 12000, maxValue: 48000, automationRate: 'k-rate' },
+            { name: 'amount', defaultValue: 0.45, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
             { name: 'enabled', defaultValue: 1, minValue: 0, maxValue: 1, automationRate: 'k-rate' }
           ];
         }
@@ -1062,10 +1063,8 @@
           const outR = output.length > 1 ? output[1] : outL;
 
           const bits = parameters.bits[0];
-          const targetSr = parameters.targetSr[0];
-          const rawAmount = parameters.amount[0];
+          const targetSr = Math.max(1000, parameters.targetSr[0]);
           const enabled = parameters.enabled[0] > 0.5;
-          const amount = enabled ? rawAmount : 0;
 
           const step = Math.pow(0.5, bits - 1);
           const holdSamples = Math.max(1, sampleRate / targetSr);
@@ -1081,7 +1080,10 @@
             if (absL > blockPeak) blockPeak = absL;
             if (absR > blockPeak) blockPeak = absR;
 
-            if (!enabled || amount <= 0.002) {
+            if (!enabled) {
+              this.holdCounter = 0;
+              this.heldL = sL;
+              this.heldR = sR;
               if (outL) outL[i] = sL;
               if (outR) outR[i] = sR;
               continue;
@@ -1090,11 +1092,8 @@
             this.holdCounter += 1;
             if (this.holdCounter >= holdSamples) {
               this.holdCounter -= holdSamples;
-              const qL = Math.round(sL / step) * step;
-              const qR = Math.round(sR / step) * step;
-              const blend = Math.min(1, amount * 2.0);
-              this.heldL = sL + (qL - sL) * blend;
-              this.heldR = sR + (qR - sR) * blend;
+              this.heldL = Math.round(sL / step) * step;
+              this.heldR = Math.round(sR / step) * step;
             }
 
             if (outL) outL[i] = this.heldL;
@@ -1146,7 +1145,8 @@
           const outL = output[0];
           const outR = output.length > 1 ? output[1] : outL;
 
-          const cutoff = Math.min(sampleRate * 0.45, Math.max(80, parameters.cutoff[0]));
+          const rawCutoff = parameters.cutoff[0];
+          const cutoff = Math.min(sampleRate * 0.45, Math.max(80, rawCutoff));
           const res = Math.min(0.95, Math.max(0, parameters.resonance[0]));
           const enabled = parameters.enabled[0] > 0.5;
 
@@ -1158,13 +1158,23 @@
             return true;
           }
 
+          let bypassMix = 0;
+          if (rawCutoff > 18500 && res < 0.20) {
+            const cutFactor = Math.min(1, Math.max(0, (rawCutoff - 18500) / (20000 - 18500)));
+            const resFactor = Math.min(1, Math.max(0, (0.20 - res) / 0.20));
+            bypassMix = cutFactor * resFactor;
+          }
+
           const fc = Math.tan(Math.PI * cutoff / sampleRate);
           const g = fc / (1 + fc);
           const k = res * 3.85;
           const bassComp = 1 + res * 0.32;
 
           for (let i = 0; i < inL.length; i++) {
-            const xL = inL[i] * bassComp;
+            const rawInL = inL[i];
+            const rawInR = inR[i];
+
+            const xL = rawInL * bassComp;
             const fbL = Math.tanh(this.s4L * 1.35) * k;
             const uL = xL - fbL;
 
@@ -1173,7 +1183,7 @@
             const p3L = this.stepPole(p2L.y, this.s3L, g); this.s3L = p3L.nextS;
             const p4L = this.stepPole(p3L.y, this.s4L, g); this.s4L = p4L.nextS;
 
-            const xR = inR[i] * bassComp;
+            const xR = rawInR * bassComp;
             const fbR = Math.tanh(this.s4R * 1.35) * k;
             const uR = xR - fbR;
 
@@ -1182,8 +1192,11 @@
             const p3R = this.stepPole(p2R.y, this.s3R, g); this.s3R = p3R.nextS;
             const p4R = this.stepPole(p3R.y, this.s4R, g); this.s4R = p4R.nextS;
 
-            if (outL) outL[i] = p4L.y;
-            if (outR) outR[i] = p4R.y;
+            const finalL = p4L.y + (rawInL - p4L.y) * bypassMix;
+            const finalR = p4R.y + (rawInR - p4R.y) * bypassMix;
+
+            if (outL) outL[i] = finalL;
+            if (outR) outR[i] = finalR;
           }
 
           return true;
@@ -1399,14 +1412,40 @@
       return curve;
     }
 
+    function mapCrunchToSrAndBits(sliderNorm) {
+      const n = Math.min(1, Math.max(0, sliderNorm));
+      if (n <= 0.45) {
+        const t = n / 0.45;
+        return {
+          sr: Math.round(44100 + (26040 - 44100) * t),
+          bits: 15 + (12 - 15) * t
+        };
+      } else if (n <= 0.50) {
+        const t = (n - 0.45) / 0.05;
+        return {
+          sr: Math.round(26040 + (26040 - 26040) * t),
+          bits: 12
+        };
+      } else {
+        const t = (n - 0.50) / 0.50;
+        return {
+          sr: Math.round(26040 + (14000 - 26040) * t),
+          bits: 12 + (9.5 - 12) * t
+        };
+      }
+    }
+
     function getMasterParams() {
       const spActive = sp1200Enabled && fxEnabled;
-      const c = spActive ? parseInt(crunchSlider.value, 10) / 100 : 0;
-      const bits = 13 - c * 1.4;
-      const sr = Math.round(28000 - c * 2200);
+      const sliderNorm = parseInt(crunchSlider.value, 10) / 100;
+      const c = spActive ? sliderNorm : 0;
+      const mapped = mapCrunchToSrAndBits(c);
+      const bits = mapped.bits;
+      const sr = mapped.sr;
+      const preEmphasisDb = c * 3.5;
 
       const cutNorm = parseInt(cutoffSlider.value, 10) / 100;
-      const cutoff = Math.round(350 * Math.pow(16000 / 350, cutNorm));
+      const cutoff = Math.round(350 * Math.pow(20000 / 350, cutNorm));
       const resNorm = parseInt(resSlider.value, 10) / 100;
       const resonance = resNorm * 0.92;
       const lpfActive = analogLpfEnabled && fxEnabled;
@@ -1433,7 +1472,7 @@
       const limDrive = 1 + limAmt * 0.55;
 
       return {
-        c, bits, sr,
+        c, bits, sr, preEmphasisDb,
         cutoff, resonance, lpfActive,
         subDb, punchDb, width, revMix,
         compAmt, compThreshold, compRatio, compMakeup,
@@ -1492,6 +1531,10 @@
       }
       if (kickPunchNode) {
         kickPunchNode.gain.setTargetAtTime(p.punchDb, now, 0.02);
+      }
+
+      if (preEmphasisNode) {
+        preEmphasisNode.gain.setTargetAtTime(p.preEmphasisDb, now, 0.015);
       }
 
       if (shaperNode) {
@@ -1646,9 +1689,18 @@
         return out;
       }
 
-      const fc = Math.tan(Math.PI * Math.min(sampleRate * 0.45, Math.max(80, cutoff)) / sampleRate);
-      const g = fc / (1 + fc);
+      const rawCutoff = cutoff;
       const res = Math.min(0.95, Math.max(0, resonance));
+
+      let bypassMix = 0;
+      if (rawCutoff > 18500 && res < 0.20) {
+        const cutFactor = Math.min(1, Math.max(0, (rawCutoff - 18500) / (20000 - 18500)));
+        const resFactor = Math.min(1, Math.max(0, (0.20 - res) / 0.20));
+        bypassMix = cutFactor * resFactor;
+      }
+
+      const fc = Math.tan(Math.PI * Math.min(sampleRate * 0.45, Math.max(80, rawCutoff)) / sampleRate);
+      const g = fc / (1 + fc);
       const k = res * 3.85;
       const bassComp = 1 + res * 0.32;
 
@@ -1662,19 +1714,27 @@
       };
 
       for (let i = 0; i < length; i++) {
-        const xL = chL[i] * bassComp;
-        const uL = xL - Math.tanh(s4L * 1.35) * k;
-        [outL[i], s1L] = pole(uL, s1L);
-        [outL[i], s2L] = pole(outL[i], s2L);
-        [outL[i], s3L] = pole(outL[i], s3L);
-        [outL[i], s4L] = pole(outL[i], s4L);
+        const rawInL = chL[i];
+        const rawInR = chR[i];
 
-        const xR = chR[i] * bassComp;
+        const xL = rawInL * bassComp;
+        const uL = xL - Math.tanh(s4L * 1.35) * k;
+        let fL;
+        [fL, s1L] = pole(uL, s1L);
+        [fL, s2L] = pole(fL, s2L);
+        [fL, s3L] = pole(fL, s3L);
+        [fL, s4L] = pole(fL, s4L);
+
+        const xR = rawInR * bassComp;
         const uR = xR - Math.tanh(s4R * 1.35) * k;
-        [outR[i], s1R] = pole(uR, s1R);
-        [outR[i], s2R] = pole(outR[i], s2R);
-        [outR[i], s3R] = pole(outR[i], s3R);
-        [outR[i], s4R] = pole(outR[i], s4R);
+        let fR;
+        [fR, s1R] = pole(uR, s1R);
+        [fR, s2R] = pole(fR, s2R);
+        [fR, s3R] = pole(fR, s3R);
+        [fR, s4R] = pole(fR, s4R);
+
+        outL[i] = fL + (rawInL - fL) * bypassMix;
+        outR[i] = fR + (rawInR - fR) * bypassMix;
       }
 
       return out;
@@ -1728,6 +1788,11 @@
         recNode.connect(silentGain);
         silentGain.connect(audioCtx.destination);
 
+        preEmphasisNode = audioCtx.createBiquadFilter();
+        preEmphasisNode.type = 'highshelf';
+        preEmphasisNode.frequency.value = 7500;
+        preEmphasisNode.gain.value = 0;
+
         const { spOk, msOk, lpfOk } = await loadAudioWorklets();
         if (spOk) {
           workletNode = new AudioWorkletNode(audioCtx, 'sp1200-processor', {
@@ -1743,10 +1808,12 @@
               }
             }
           };
-          inputSoftSatNode.connect(workletNode);
+          inputSoftSatNode.connect(preEmphasisNode);
+          preEmphasisNode.connect(workletNode);
           workletNode.connect(shaperNode);
         } else {
-          inputSoftSatNode.connect(shaperNode);
+          inputSoftSatNode.connect(preEmphasisNode);
+          preEmphasisNode.connect(shaperNode);
         }
 
         shaperNode.connect(subShelfNode);
@@ -2122,26 +2189,36 @@
       const sampleRate = take.buffer.sampleRate;
 
       const spActive = sp1200Enabled && fxEnabled;
+      const preEmphCtx = new OfflineAudioContext(2, length, sampleRate);
+      const preEmphSrc = preEmphCtx.createBufferSource();
+      preEmphSrc.buffer = take.buffer;
+      const preEmphFilter = preEmphCtx.createBiquadFilter();
+      preEmphFilter.type = 'highshelf';
+      preEmphFilter.frequency.value = 7500;
+      preEmphFilter.gain.value = spActive ? p.preEmphasisDb : 0;
+      preEmphSrc.connect(preEmphFilter);
+      preEmphFilter.connect(preEmphCtx.destination);
+      preEmphSrc.start(0);
+      const preEmphBuffer = await preEmphCtx.startRendering();
+
       const crushedBuffer = new AudioBuffer({ numberOfChannels: 2, length, sampleRate });
       const step = Math.pow(0.5, p.bits - 1);
       const holdSamples = Math.max(1, sampleRate / p.sr);
-      const blend = spActive ? Math.min(1, p.c * 2.0) : 0;
 
       for (let ch = 0; ch < 2; ch++) {
-        const src = take.buffer.getChannelData(ch);
+        const src = preEmphBuffer.getChannelData(ch);
         const dst = crushedBuffer.getChannelData(ch);
         let hc = 0;
         let held = 0;
         for (let i = 0; i < length; i++) {
-          if (!spActive || p.c <= 0.002) {
+          if (!spActive) {
             dst[i] = src[i];
             continue;
           }
           hc += 1;
           if (hc >= holdSamples) {
             hc -= holdSamples;
-            const q = Math.round(src[i] / step) * step;
-            held = src[i] + (q - src[i]) * blend;
+            held = Math.round(src[i] / step) * step;
           }
           dst[i] = held;
         }
