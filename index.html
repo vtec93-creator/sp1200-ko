@@ -870,10 +870,10 @@
           <span>STEREOIZER</span>
           <button id="btnStereo" class="fx-toggle-btn on" type="button">ON</button>
         </div>
-        <input id="stereoSlider" class="fx-slider" type="range" min="0" max="100" value="4" />
+        <input id="stereoSlider" class="fx-slider" type="range" min="0" max="100" value="0" />
         <div class="fader-scale">
           <span>MONO</span>
-          <span id="stereoVal">4%</span>
+          <span id="stereoVal">0%</span>
           <span>WIDE</span>
         </div>
       </div>
@@ -992,6 +992,7 @@
     let inputGainNode = null;
     let inputSoftSatNode = null;
     let preEmphasisNode = null;
+    let postBitcrusherBrightNode = null;
     let shaperNode = null;
     let subShelfNode = null;
     let kickPunchNode = null;
@@ -1004,8 +1005,6 @@
     let analogLpfReady = false;
 
     // Stereoizer nodes (Haas micro-delay + M/S width)
-    let stereoDelayGainL = null;
-    let stereoDelayGainR = null;
     let msWorkletNode = null;
     let msWorkletReady = false;
 
@@ -1462,9 +1461,11 @@
       const compRatio = 2.2 + compAmt * 4.2;
       const compMakeup = 1 + compAmt * 0.2;
 
+      const postBitcrusherBrightDb = spActive ? (1.5 + sliderNorm * 3.5) : 0;
+
       const tapeAmt = tapeEnabled && fxEnabled ? parseInt(tapeSlider.value, 10) / 100 : 0;
       const tapeHeadBumpDb = tapeAmt * 3.2;
-      const tapeCutoff = 16000 * Math.pow(11500 / 16000, tapeAmt);
+      const tapeCutoff = Math.max(15500, 16000 * Math.pow(15500 / 16000, tapeAmt));
       const tapeCompGain = 1 / (1 + tapeAmt * 0.14);
 
       const limAmt = limEnabled && fxEnabled ? parseInt(limSlider.value, 10) / 100 : 0;
@@ -1472,7 +1473,7 @@
       const limDrive = 1 + limAmt * 0.55;
 
       return {
-        c, bits, sr, preEmphasisDb,
+        c, bits, sr, preEmphasisDb, postBitcrusherBrightDb,
         cutoff, resonance, lpfActive,
         subDb, punchDb, width, revMix,
         compAmt, compThreshold, compRatio, compMakeup,
@@ -1547,13 +1548,12 @@
         workletNode.parameters.get('enabled').setTargetAtTime(sp1200Enabled && fxEnabled ? 1 : 0, now, 0.015);
       }
 
+      const effectiveWidth = (stereoEnabled && fxEnabled) ? p.width : 0;
       if (msWorkletNode) {
-        msWorkletNode.parameters.get('width').setTargetAtTime(p.width, now, 0.02);
+        msWorkletNode.parameters.get('width').setTargetAtTime(effectiveWidth, now, 0.02);
       }
-      if (stereoDelayGainL && stereoDelayGainR) {
-        const haasMix = p.width * 0.32;
-        stereoDelayGainL.gain.setTargetAtTime(haasMix, now, 0.02);
-        stereoDelayGainR.gain.setTargetAtTime(haasMix, now, 0.02);
+      if (postBitcrusherBrightNode) {
+        postBitcrusherBrightNode.gain.setTargetAtTime(p.postBitcrusherBrightDb, now, 0.015);
       }
 
       if (reverbWetGain) {
@@ -1630,26 +1630,6 @@
 
     function buildStereoizerStage(context, inputNode, msOk) {
       const postStereoBus = context.createGain();
-      const splitter = context.createChannelSplitter(2);
-      const merger = context.createChannelMerger(2);
-
-      const delL = context.createDelay(0.05);
-      const delR = context.createDelay(0.05);
-      delL.delayTime.value = 0.0085;
-      delR.delayTime.value = 0.0145;
-
-      const dGainL = context.createGain();
-      const dGainR = context.createGain();
-      dGainL.gain.value = 0.16;
-      dGainR.gain.value = 0.16;
-
-      inputNode.connect(splitter);
-      splitter.connect(delL, 0);
-      splitter.connect(delR, 1);
-      delL.connect(dGainL);
-      delR.connect(dGainR);
-      dGainL.connect(merger, 0, 1);
-      dGainR.connect(merger, 0, 0);
 
       let msNode = null;
       if (msOk && context.audioWorklet) {
@@ -1664,13 +1644,9 @@
         inputNode.connect(postStereoBus);
       }
 
-      merger.connect(postStereoBus);
-
       return {
         postStereoBus,
-        msNode,
-        dGainL,
-        dGainR
+        msNode
       };
     }
 
@@ -1750,6 +1726,7 @@
       if (!masterGain) {
         inputGainNode = audioCtx.createGain();
         inputSoftSatNode = audioCtx.createWaveShaper();
+        inputSoftSatNode.oversample = 'none';
         inputSoftSatNode.curve = makePad5SoftSatCurve(1.35);
 
         dryGain = audioCtx.createGain();
@@ -1757,6 +1734,12 @@
         masterGain = audioCtx.createGain();
 
         shaperNode = audioCtx.createWaveShaper();
+        shaperNode.oversample = 'none';
+
+        postBitcrusherBrightNode = audioCtx.createBiquadFilter();
+        postBitcrusherBrightNode.type = 'highshelf';
+        postBitcrusherBrightNode.frequency.value = 8500;
+        postBitcrusherBrightNode.gain.value = 0;
 
         subShelfNode = audioCtx.createBiquadFilter();
         subShelfNode.type = 'lowshelf';
@@ -1771,7 +1754,7 @@
 
         inputGainNode.connect(inputSoftSatNode);
 
-        recNode = audioCtx.createScriptProcessor(4096, 2, 2);
+        recNode = audioCtx.createScriptProcessor(2048, 2, 2);
         const silentGain = audioCtx.createGain();
         silentGain.gain.value = 0;
 
@@ -1810,12 +1793,13 @@
           };
           inputSoftSatNode.connect(preEmphasisNode);
           preEmphasisNode.connect(workletNode);
-          workletNode.connect(shaperNode);
+          workletNode.connect(postBitcrusherBrightNode);
         } else {
           inputSoftSatNode.connect(preEmphasisNode);
-          preEmphasisNode.connect(shaperNode);
+          preEmphasisNode.connect(postBitcrusherBrightNode);
         }
 
+        postBitcrusherBrightNode.connect(shaperNode);
         shaperNode.connect(subShelfNode);
         subShelfNode.connect(kickPunchNode);
 
@@ -1839,8 +1823,6 @@
 
         const stereoStage = buildStereoizerStage(audioCtx, filterOutNode, msOk);
         msWorkletNode = stereoStage.msNode;
-        stereoDelayGainL = stereoStage.dGainL;
-        stereoDelayGainR = stereoStage.dGainR;
         const postStereoBus = stereoStage.postStereoBus;
 
         reverbLowCut = audioCtx.createBiquadFilter();
@@ -1883,7 +1865,7 @@
         tapeHeadBumpNode.gain.value = 0;
 
         tapeShaperNode = audioCtx.createWaveShaper();
-        tapeShaperNode.oversample = '2x';
+        tapeShaperNode.oversample = 'none';
         tapeShaperNode.curve = makeTapeSaturationCurve(0.35);
 
         tapeHfRollOffNode = audioCtx.createBiquadFilter();
@@ -2224,7 +2206,19 @@
         }
       }
 
-      const filteredBuffer = runOfflineAnalogLpf(crushedBuffer, p.cutoff, p.resonance, p.lpfActive);
+      const postBrightCtx = new OfflineAudioContext(2, length, sampleRate);
+      const postBrightSrc = postBrightCtx.createBufferSource();
+      postBrightSrc.buffer = crushedBuffer;
+      const postBrightFilter = postBrightCtx.createBiquadFilter();
+      postBrightFilter.type = 'highshelf';
+      postBrightFilter.frequency.value = 8500;
+      postBrightFilter.gain.value = p.postBitcrusherBrightDb;
+      postBrightSrc.connect(postBrightFilter);
+      postBrightFilter.connect(postBrightCtx.destination);
+      postBrightSrc.start(0);
+      const brightCrushedBuffer = await postBrightCtx.startRendering();
+
+      const filteredBuffer = runOfflineAnalogLpf(brightCrushedBuffer, p.cutoff, p.resonance, p.lpfActive);
 
       const msBuffer = new AudioBuffer({ numberOfChannels: 2, length, sampleRate });
       const inL = filteredBuffer.getChannelData(0);
@@ -2232,9 +2226,7 @@
       const outL = msBuffer.getChannelData(0);
       const outR = msBuffer.getChannelData(1);
       const alpha = Math.min(0.5, (2 * Math.PI * 175) / sampleRate);
-      const delaySamplesL = Math.floor(0.0085 * sampleRate);
-      const delaySamplesR = Math.floor(0.0145 * sampleRate);
-      const haasMix = p.width * 0.32;
+      const effectiveWidth = (stereoEnabled && fxEnabled) ? p.width : 0;
       let lpSide = 0;
 
       for (let i = 0; i < length; i++) {
@@ -2244,13 +2236,10 @@
         const side = 0.5 * (l - r);
         lpSide += alpha * (side - lpSide);
         const sideHi = side - lpSide;
-        const boostedSide = sideHi * (1 + p.width * 1.8);
+        const boostedSide = sideHi * (1 + effectiveWidth * 1.8);
 
-        const dL = i >= delaySamplesL ? inL[i - delaySamplesL] : 0;
-        const dR = i >= delaySamplesR ? inR[i - delaySamplesR] : 0;
-
-        outL[i] = mid + boostedSide + dR * haasMix;
-        outR[i] = mid - boostedSide + dL * haasMix;
+        outL[i] = mid + boostedSide;
+        outR[i] = mid - boostedSide;
       }
 
       const tailSamples = Math.floor(sampleRate * 1.4);
@@ -2259,6 +2248,7 @@
       srcNode.buffer = msBuffer;
 
       const shaper = offlineCtx.createWaveShaper();
+      shaper.oversample = 'none';
       shaper.curve = makeWarmCurve(p.c);
 
       const subShelf = offlineCtx.createBiquadFilter();
@@ -2315,7 +2305,7 @@
       tapeHeadBumpOff.gain.value = p.tapeHeadBumpDb;
 
       const tapeShaperOff = offlineCtx.createWaveShaper();
-      tapeShaperOff.oversample = '2x';
+      tapeShaperOff.oversample = 'none';
       tapeShaperOff.curve = makeTapeSaturationCurve(p.tapeAmt);
 
       const tapeHfOff = offlineCtx.createBiquadFilter();
