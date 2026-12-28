@@ -772,7 +772,7 @@
         <canvas id="scope" width="360" height="44"></canvas>
         <div class="lcd-sub">
           <span id="lcdHint">USA AURICULARES PARA MONITOR</span>
-          <span id="lcdRate">LPF: 20.0kHz</span>
+          <span id="lcdRate">LPF: 19.2kHz</span>
         </div>
       </div>
     </div>
@@ -812,9 +812,9 @@
           <span>SP-1200 / BITCOOKER</span>
           <button id="btnSp1200" class="fx-toggle-btn on" type="button">ON</button>
         </div>
-        <span id="crunchVal" class="fader-val">45%</span>
+        <span id="crunchVal" class="fader-val">50%</span>
       </div>
-      <input id="crunchSlider" type="range" min="0" max="100" value="45" />
+      <input id="crunchSlider" type="range" min="0" max="100" value="50" />
       <div class="fader-scale">
         <span>CLEAN 12-BIT</span>
         <span>SWEET 45%</span>
@@ -829,9 +829,9 @@
           <span>SP-1200 ANALOG LPF (24dB)</span>
           <button id="btnAnalogLpf" class="fx-toggle-btn on" type="button">ON</button>
         </div>
-        <span id="cutoffVal" class="fader-val filter-val">20.0kHz</span>
+        <span id="cutoffVal" class="fader-val filter-val">19.2kHz</span>
       </div>
-      <input id="cutoffSlider" class="filter-slider" type="range" min="0" max="100" value="100" />
+      <input id="cutoffSlider" class="filter-slider" type="range" min="0" max="100" value="99" />
       <div class="fader-scale">
         <span>350Hz DARK</span>
         <span>CUTOFF</span>
@@ -840,9 +840,9 @@
 
       <div class="fader-header" style="margin-top: 4px;">
         <span>FILTER RESONANCE (Q / FEEDBACK)</span>
-        <span id="resVal" class="fader-val filter-val">15%</span>
+        <span id="resVal" class="fader-val filter-val">36%</span>
       </div>
-      <input id="resSlider" class="filter-slider" type="range" min="0" max="100" value="15" />
+      <input id="resSlider" class="filter-slider" type="range" min="0" max="100" value="36" />
       <div class="fader-scale">
         <span>FLAT</span>
         <span>SINGING PEAK</span>
@@ -857,10 +857,10 @@
           <span>LOW BODY / KICK</span>
           <button id="btnBass" class="fx-toggle-btn on" type="button">ON</button>
         </div>
-        <input id="bassSlider" class="fx-slider" type="range" min="0" max="100" value="46" />
+        <input id="bassSlider" class="fx-slider" type="range" min="0" max="100" value="20" />
         <div class="fader-scale">
           <span>FLAT</span>
-          <span id="bassVal">46%</span>
+          <span id="bassVal">20%</span>
           <span>+THUMP</span>
         </div>
       </div>
@@ -870,10 +870,10 @@
           <span>STEREOIZER</span>
           <button id="btnStereo" class="fx-toggle-btn on" type="button">ON</button>
         </div>
-        <input id="stereoSlider" class="fx-slider" type="range" min="0" max="100" value="0" />
+        <input id="stereoSlider" class="fx-slider" type="range" min="0" max="100" value="30" />
         <div class="fader-scale">
           <span>MONO</span>
-          <span id="stereoVal">0%</span>
+          <span id="stereoVal">30%</span>
           <span>WIDE</span>
         </div>
       </div>
@@ -915,9 +915,9 @@
           <span>90's TAPE SATURATOR</span>
           <button id="btnTape" class="fx-toggle-btn on" type="button">ON</button>
         </div>
-        <span id="tapeVal" class="fader-val">35%</span>
+        <span id="tapeVal" class="fader-val">26%</span>
       </div>
-      <input id="tapeSlider" class="fx-slider" type="range" min="0" max="100" value="35" />
+      <input id="tapeSlider" class="fx-slider" type="range" min="0" max="100" value="26" />
       <div class="fader-scale">
         <span>CLEAN</span>
         <span>WARM 15 IPS</span>
@@ -931,9 +931,9 @@
           <span>LIMITER</span>
           <button id="btnLim" class="fx-toggle-btn on" type="button">ON</button>
         </div>
-        <span id="limVal" class="fader-val">70%</span>
+        <span id="limVal" class="fader-val">50%</span>
       </div>
-      <input id="limSlider" class="fx-slider" type="range" min="0" max="100" value="70" />
+      <input id="limSlider" class="fx-slider" type="range" min="0" max="100" value="50" />
       <div class="fader-scale">
         <span>SOFT</span>
         <span>BALANCED</span>
@@ -2903,6 +2903,33 @@
         } catch (_) {}
       }
 
+      const FACTORY_DEFAULT_PRESET = {
+        id: '__factory_sp1200_default__',
+        name: 'SP-1200 default',
+        isFactory: true,
+        state: {
+          fxEnabled: true,
+          gain: 100,
+          analogLpfEnabled: true,
+          cutoff: 99,
+          res: 36,
+          sp1200Enabled: true,
+          crunch: 50,
+          bassEnabled: true,
+          bass: 20,
+          stereoEnabled: true,
+          stereo: 30,
+          reverbEnabled: true,
+          reverb: 8,
+          compEnabled: true,
+          comp: 26,
+          tapeEnabled: true,
+          tape: 26,
+          limEnabled: true,
+          lim: 50
+        }
+      };
+
       let savedPresets = readStoredPresets();
 
       function captureCurrentEffectState() {
@@ -2992,14 +3019,14 @@
       }
 
       function renderPresetsList() {
-        presetsCountEl.textContent = String(savedPresets.length);
-        if (!savedPresets.length) {
-          presetsListEl.innerHTML = '<div class="presets-empty">No hay presets guardados aún.</div>';
-          return;
-        }
+        const allPresets = [
+          FACTORY_DEFAULT_PRESET,
+          ...savedPresets.filter((itemObj) => itemObj && itemObj.id !== FACTORY_DEFAULT_PRESET.id && !itemObj.isFactory)
+        ];
+        presetsCountEl.textContent = String(allPresets.length);
 
         presetsListEl.innerHTML = '';
-        savedPresets.forEach((p) => {
+        allPresets.forEach((p) => {
           const item = document.createElement('div');
           item.className = 'preset-item';
 
@@ -3016,20 +3043,23 @@
           loadBtn.textContent = 'CARGAR';
           loadBtn.addEventListener('click', () => applyEffectPreset(p.state));
 
-          const delBtn = document.createElement('button');
-          delBtn.type = 'button';
-          delBtn.className = 'preset-btn del';
-          delBtn.textContent = 'X';
-          delBtn.addEventListener('click', () => {
-            const presetTitle = (p.name || 'este preset').trim();
-            if (!window.confirm(`¿Estás seguro de que quieres eliminar el preset "${presetTitle}"?`)) return;
-            savedPresets = savedPresets.filter((itemObj) => itemObj.id !== p.id);
-            writeStoredPresets(savedPresets);
-            renderPresetsList();
-          });
-
           actions.appendChild(loadBtn);
-          actions.appendChild(delBtn);
+
+          if (!p.isFactory) {
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'preset-btn del';
+            delBtn.textContent = 'X';
+            delBtn.addEventListener('click', () => {
+              const presetTitle = (p.name || 'este preset').trim();
+              if (!window.confirm(`¿Estás seguro de que quieres eliminar el preset "${presetTitle}"?`)) return;
+              savedPresets = savedPresets.filter((itemObj) => itemObj.id !== p.id);
+              writeStoredPresets(savedPresets);
+              renderPresetsList();
+            });
+            actions.appendChild(delBtn);
+          }
+
           item.appendChild(title);
           item.appendChild(actions);
           presetsListEl.appendChild(item);
